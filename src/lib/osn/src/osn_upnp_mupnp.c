@@ -94,3 +94,13 @@ bool upnp_server_started(const upnp_server_t *self)
 {
     return mupnp_server_started(self);
 }
+
+bool upnp_server_ext_ip_set(const char *ifname, const char *ext_ip)
+{
+    return mupnp_server_ext_ip_set(ifname, ext_ip);
+}
+
+bool upnp_server_is_external(const upnp_server_t *self, const char *ifname)
+{
+    return mupnp_server_is_external(self, ifname);
+}

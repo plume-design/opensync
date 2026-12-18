@@ -44,6 +44,10 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 #include "memutil.h"
 #include "network_metadata_report.h"
 #include "unit_test_utils.h"
+#include "data_report_tags.h"
+#include "data_report_tags_internals.h"
+#include "network_metadata_utils.h"
+#include "fsm_ipc.h"
 
 struct mnl_buf
 {
@@ -92,11 +96,14 @@ test_get_other_config_0(fcm_collect_plugin_t *plugin, char *key)
     return NULL;
 }
 
+char *g_max_flows_per_window = NULL;
+
 char *
 test_get_other_config_1(fcm_collect_plugin_t *plugin, char *key)
 {
     if (!strcmp(key, "name")) return "ct_stats_1";
     if (!strcmp(key, "active")) return "true";
+    if (!strcmp(key, "max_flows_per_window")) return g_max_flows_per_window;
 
     return NULL;
 }
@@ -565,6 +572,153 @@ test_ct_stats_collect_filter_cb(void)
 }
 
 
+/* A device with one data report tag, seeded straight into the cache */
+static char *ct_drt_features[] = { "ut_drt_feature" };
+static struct drt_device_entry ct_drt_device;
+
+static void
+ct_drt_add_device(os_macaddr_t *mac)
+{
+    struct data_report_tags_mgr *mgr;
+
+    data_report_tags_init_manager();
+    mgr = data_report_tags_get_mgr();
+
+    memset(&ct_drt_device, 0, sizeof(ct_drt_device));
+    ct_drt_device.mac = *mac;
+    ct_drt_device.features_set.array = ct_drt_features;
+    ct_drt_device.features_set.nelems = 1;
+    ds_tree_insert(&mgr->device_cache, &ct_drt_device, &ct_drt_device.mac);
+}
+
+
+static void
+ct_drt_del_device(void)
+{
+    struct data_report_tags_mgr *mgr;
+
+    mgr = data_report_tags_get_mgr();
+    ds_tree_remove(&mgr->device_cache, &ct_drt_device);
+}
+
+
+/**
+ * @brief the data report tags of a flow are rebuilt for every report
+ *        window without leaking the ones of the previous window
+ */
+void
+test_data_report_tags_no_leak(void)
+{
+    os_macaddr_t smac = { { 0x02, 0x11, 0x22, 0x33, 0x44, 0x55 } };
+    uint8_t sip[4] = { 192, 168, 40, 2 };
+    uint8_t dip[4] = { 192, 168, 40, 3 };
+    struct flow_counters counters = { .packets_count = 1, .bytes_count = 100 };
+    struct net_md_stats_accumulator *acc;
+    struct net_md_aggregator *aggr;
+    struct net_md_flow_key key;
+    struct flow_key *fkey;
+    size_t before;
+    size_t after;
+    char msg[128];
+    flow_stats_t *ct_stats;
+    int i;
+
+
+    ct_stats = ct_stats_get_active_instance();
+    TEST_ASSERT_NOT_NULL(ct_stats);
+    aggr = ct_stats->aggr;
+    TEST_ASSERT_NOT_NULL(aggr);
+    TEST_ASSERT_NOT_NULL(aggr->on_acc_report);
+
+    ct_drt_add_device(&smac);
+
+    TEST_ASSERT_TRUE(net_md_activate_window(aggr));
+
+    memset(&key, 0, sizeof(key));
+    key.smac = &smac;
+    key.ip_version = 4;
+    key.src_ip = sip;
+    key.dst_ip = dip;
+    key.ipprotocol = IPPROTO_TCP;
+    key.sport = htons(40000);
+    key.dport = htons(443);
+    TEST_ASSERT_TRUE(net_md_add_sample(aggr, &key, &counters));
+
+    acc = net_md_lookup_acc(aggr, &key);
+    TEST_ASSERT_NOT_NULL(acc);
+    fkey = acc->fkey;
+    TEST_ASSERT_NOT_NULL(fkey);
+
+    /* First report window: the tags of the source device are attached */
+    aggr->on_acc_report(aggr, acc);
+    TEST_ASSERT_EQUAL_size_t(1, fkey->num_data_report);
+    TEST_ASSERT_EQUAL_size_t(1, fkey->data_report[0]->data_report->nelems);
+    TEST_ASSERT_EQUAL_STRING("ut_drt_feature",
+                             fkey->data_report[0]->data_report->array[0]);
+
+    /*
+     * The setUp started fsm_ipc, whose ZMQ context runs background
+     * threads that allocate on their own. ut_heap_in_use() covers all the
+     * threads: stop them, so that only this thread allocates while the
+     * heap is measured.
+     */
+    fsm_ipc_server_close();
+
+    /*
+     * Later report windows rebuild the same tags. Each window used to
+     * leak the previous array, a few hundred bytes for this flow. Freed
+     * chunks are reused for the new tags, so the heap must not grow. A
+     * first batch warms up the allocator caches before measuring.
+     */
+    for (i = 0; i < 100; i++) aggr->on_acc_report(aggr, acc);
+    before = ut_heap_in_use();
+    for (i = 0; i < 100; i++) aggr->on_acc_report(aggr, acc);
+    after = ut_heap_in_use();
+
+    TEST_ASSERT_EQUAL_size_t(1, fkey->num_data_report);
+    TEST_ASSERT_EQUAL_STRING("ut_drt_feature",
+                             fkey->data_report[0]->data_report->array[0]);
+    snprintf(msg, sizeof(msg),
+             "data report tags leaked across report windows: heap grew by %ld bytes",
+             (long)after - (long)before);
+    TEST_ASSERT_TRUE_MESSAGE(after <= before, msg);
+
+    /* The device has no tags anymore: the flow's tags are released */
+    ct_drt_del_device();
+    aggr->on_acc_report(aggr, acc);
+    TEST_ASSERT_EQUAL_size_t(0, fkey->num_data_report);
+    TEST_ASSERT_NULL(fkey->data_report);
+}
+
+
+/**
+ * @brief a max_flows_per_window update is applied to the aggregator
+ *        at the next report, without touching the ct_stats instance
+ */
+void
+test_max_flows_per_window_update(void)
+{
+    char topic[sizeof(((flow_stats_t *)0)->mqtt_topic)];
+    flow_stats_t *ct_stats;
+
+    ct_stats = ct_stats_get_active_instance();
+    TEST_ASSERT_NOT_NULL(ct_stats);
+    TEST_ASSERT_NOT_NULL(ct_stats->aggr);
+    TEST_ASSERT_EQUAL_size_t(0, ct_stats->aggr->max_reports);
+
+    /* Fill an unused field of the instance to detect stray writes */
+    memset(ct_stats->mqtt_topic, 'x', sizeof(ct_stats->mqtt_topic));
+    memcpy(topic, ct_stats->mqtt_topic, sizeof(topic));
+
+    g_max_flows_per_window = "7";
+    ct_stats_report_cb(ct_stats->collector);
+    g_max_flows_per_window = NULL;
+
+    TEST_ASSERT_EQUAL_size_t(7, ct_stats->aggr->max_reports);
+    TEST_ASSERT_EQUAL_MEMORY(topic, ct_stats->mqtt_topic, sizeof(topic));
+}
+
+
 int
 main(int argc, char *argv[])
 {
@@ -584,6 +738,8 @@ main(int argc, char *argv[])
     RUN_TEST(test_ct_stat_v6);
 #endif
     RUN_TEST(test_ct_stats_collect_filter_cb);
+    RUN_TEST(test_data_report_tags_no_leak);
+    RUN_TEST(test_max_flows_per_window_update);
 
     ct_stats_exit_mgr();
 

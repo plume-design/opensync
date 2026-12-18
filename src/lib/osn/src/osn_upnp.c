@@ -212,3 +212,22 @@ bool osn_upnp_stop(osn_upnp_t *self)
     self->mode_a = UPNP_MODE_NONE;
     return true;
 }
+
+bool osn_upnp_ext_ip_set(const char *ifname, const char *ext_ip)
+{
+    if (!upnp_server_ext_ip_set(ifname, ext_ip)) return true;
+    if (!g_srv.init_done) return true;
+
+    // Restart affected servers to regenerate their config
+    size_t n;
+    for (n = 0; n < ARRAY_SIZE(g_srv.servers); ++n)
+    {
+        upnp_server_t *srv = g_srv.servers[n];
+        if (!upnp_server_started(srv) || !upnp_server_is_external(srv, ifname)) continue;
+
+        LOG(INFO, "upnp: %s: External IP changed to '%s', restarting server", ifname, ext_ip ? ext_ip : "");
+        if (!upnp_server_stop(srv)) return false;
+        (void)upnp_server_start(srv);
+    }
+    return true;
+}

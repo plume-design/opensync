@@ -568,6 +568,15 @@ bool cm2_is_lte_type(const char *if_type) {
     return !strcmp(if_type, LTE_TYPE_NAME);
 }
 
+/* BWM-owned backup uplinks (SOCKS5 tun, etc...).
+ *   - CM2 selects them by has_L2/L3/priority only: no router/internet probes
+ *     (e.g. ICMP does not work with SOCKS5) and no has_L2 handling (a DHCP
+ *      dryrun would fail on a tun and clear the has_L3 BWM set).
+ *   - BWM owns has_L2/L3 and health. */
+bool cm2_is_backup_type(const char *if_type) {
+    return !strcmp(if_type, BACKUP_TYPE_NAME);
+}
+
 char* cm2_get_uplink_name(void)
 {
     if (cm2_link_is_bridge(&g_state.link))

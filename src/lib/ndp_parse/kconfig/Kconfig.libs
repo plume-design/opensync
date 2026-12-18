@@ -1,5 +1,5 @@
 menuconfig LIB_LEGACY_FSM_NDP_PARSER
-    bool "Enables Opensync legacy FSM DNS parser"
+    bool "Enables Opensync legacy FSM NDP parser"
     default n
     help
        N/A

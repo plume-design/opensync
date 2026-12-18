@@ -309,7 +309,15 @@ static void fcm_get_awlan_headers(struct schema_AWLAN_Node *awlan)
             continue;
         }
 
-        mgr->mqtt_headers[id] = CALLOC(1, sizeof(awlan->mqtt_headers[0]));
+        /*
+         * Allocate the header once and update it in place: AWLAN_Node is
+         * updated many times, and the collectors keep the returned pointer
+         * (e.g. intf_stats keeps it in its report's node info).
+         */
+        if (mgr->mqtt_headers[id] == NULL)
+        {
+            mgr->mqtt_headers[id] = CALLOC(1, sizeof(awlan->mqtt_headers[0]));
+        }
         memcpy(mgr->mqtt_headers[id], val, sizeof(awlan->mqtt_headers[0]));
     }
 }

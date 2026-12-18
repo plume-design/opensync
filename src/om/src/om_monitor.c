@@ -588,28 +588,18 @@ om_monitor_config_cb(ovsdb_update_monitor_t *self)
 static void
 om_monitor_update_tags(om_action_t type, json_t *js)
 {
-    struct  schema_Openflow_Tag      stag;
-    pjs_errmsg_t                     perr;
-
-    memset(&stag, 0, sizeof(stag));
-
-    if(!schema_Openflow_Tag_from_json(&stag, js, false, perr)) {
-        LOGE("Failed to parse Openflow_Tag row: %s", perr);
-        return;
-    }
-
     switch(type) {
 
     case OM_ACTION_ADD:
-        om_tag_add_from_schema(&stag);
+        om_tag_add_from_json(js);
         break;
 
     case OM_ACTION_DELETE:
-        om_tag_remove_from_schema(&stag);
+        om_tag_remove_from_json(js);
         break;
 
     case OM_ACTION_UPDATE:
-        om_tag_update_from_schema(&stag);
+        om_tag_update_from_json(js);
         break;
 
     default:

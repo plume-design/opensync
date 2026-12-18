@@ -479,6 +479,7 @@ ow_steer_bm_get_new_client_event_stats(struct ow_steer_bm_vif_stats *vif_stats);
 
 static void
 ow_steer_bm_mlo_hook_misc(const struct osw_hwaddr *sta_addr,
+                          const char *fallback_vif_name,
                           dpp_bs_client_event_type_t subtype);
 
 static const struct osw_state_vif_info *
@@ -1189,11 +1190,23 @@ ow_steer_bm_mlo_map_misc(dpp_bs_client_event_type_t t,
     return false;
 }
 
+static const struct osw_hwaddr *
+ow_steer_bm_mlo_vif_bssid(const char *vif_name)
+{
+    if (vif_name == NULL) return NULL;
+    const struct osw_state_vif_info *vif = osw_state_vif_lookup_by_vif_name(vif_name);
+    if (vif == NULL || vif->drv_state == NULL) return NULL;
+    return &vif->drv_state->mac_addr;
+}
+
 /* Feed an internal steering decision to the BSReportV2 producer. These events
  * are not observable through osw_sta_assoc, so they are pushed as thin semantic
- * hooks. The producer reports the association's active links itself. */
+ * hooks. The producer reports the association's active links itself.
+ * fallback_vif_name is set only for pre-association events: it names the BSS
+ * reported when the client has no association. */
 static void
 ow_steer_bm_mlo_hook_steering(const struct osw_hwaddr *sta_addr,
+                              const char *fallback_vif_name,
                               enum ow_steer_bm_kick_source kick_source,
                               dpp_bs_client_event_type_t subtype,
                               uint32_t btm_status)
@@ -1241,11 +1254,15 @@ ow_steer_bm_mlo_hook_steering(const struct osw_hwaddr *sta_addr,
         }
     }
 
-    ow_steer_bm_mlo_report_steering(g_ow_steer_bm_mlo, sta_addr, &p);
+    ow_steer_bm_mlo_report_steering(g_ow_steer_bm_mlo,
+                                    sta_addr,
+                                    ow_steer_bm_mlo_vif_bssid(fallback_vif_name),
+                                    &p);
 }
 
 static void
 ow_steer_bm_mlo_hook_misc(const struct osw_hwaddr *sta_addr,
+                          const char *fallback_vif_name,
                           dpp_bs_client_event_type_t subtype)
 {
     if (g_ow_steer_bm_mlo == NULL || sta_addr == NULL) return;
@@ -1253,7 +1270,10 @@ ow_steer_bm_mlo_hook_misc(const struct osw_hwaddr *sta_addr,
     ow_steer_bm_mlo_misc_type_e type;
     if (ow_steer_bm_mlo_map_misc(subtype, &type) == false) return;
 
-    ow_steer_bm_mlo_report_misc(g_ow_steer_bm_mlo, sta_addr, type);
+    ow_steer_bm_mlo_report_misc(g_ow_steer_bm_mlo,
+                                sta_addr,
+                                ow_steer_bm_mlo_vif_bssid(fallback_vif_name),
+                                type);
 }
 
 static void
@@ -1570,7 +1590,7 @@ ow_steer_bm_stats_set_client_backoff(const struct osw_hwaddr *sta_addr,
     client_event_stats->backoff_enabled = backoff_enabled;
     client_event_stats->backoff_period = backoff_period;
 
-    ow_steer_bm_mlo_hook_misc(sta_addr, BACKOFF);
+    ow_steer_bm_mlo_hook_misc(sta_addr, vif_name, BACKOFF);
 }
 
 
@@ -1590,6 +1610,7 @@ ow_steer_bm_stats_set_client_band_steering_attempt(const struct osw_hwaddr *sta_
     /* BAND_STEERING_ATTEMPT is a Steering subtype in the new proto. No BTM
      * params / status apply — caller passes kick_source=INVALID, btm_status=0. */
     ow_steer_bm_mlo_hook_steering(sta_addr,
+                                  vif_name,
                                   OW_STEER_BM_KICK_SOURCE_INVALID,
                                   BAND_STEERING_ATTEMPT, 0);
 }
@@ -1829,7 +1850,7 @@ ow_steer_bm_sta_kick_state_send_btm_event(struct ow_steer_bm_sta *sta,
     const bool reportable = ow_steer_bm_kick_source_to_btm_event(kick_source, retry, &type);
     if (reportable == false) return;
 
-    ow_steer_bm_mlo_hook_steering(&sta->addr, kick_source, type, 0);
+    ow_steer_bm_mlo_hook_steering(&sta->addr, NULL, kick_source, type, 0);
 }
 
 static void

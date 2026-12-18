@@ -1,7 +1,7 @@
 {
   "name": "Open_vSwitch",
-  "version": "7.11.435",
-  "cksum": "454058995 373238",
+  "version": "7.11.444",
+  "cksum": "824539669 383868",
   "tables": {
     "AWLAN_Node": {
       "columns": {
@@ -573,7 +573,8 @@
                   "tap",
                   "vlan",
                   "lte",
-                  "unmanaged"
+                  "unmanaged",
+                  "backup"
                 ]
               ]
             }
@@ -8530,7 +8531,7 @@
                         "maxLength": 64
                     },
                     "min": 0,
-                    "max": 255
+                    "max": "unlimited"
                 }
             },
             "cloud_value": {
@@ -8541,7 +8542,7 @@
                         "maxLength": 64
                     },
                     "min": 0,
-                    "max": 255
+                    "max": "unlimited"
                 }
             }
         },
@@ -15134,6 +15135,23 @@
             "max": 1
           }
         },
+        "action_type": {
+          "type": {
+            "key": {
+              "type": "string",
+              "enum": [
+                "set",
+                [
+                  "blackhole",
+                  "unreachable",
+                  "prohibit"
+                ]
+              ]
+            },
+            "min": 0,
+            "max": 1
+          }
+        },
         "status": {
           "type": {
             "key": {
@@ -17008,6 +17026,502 @@
           "name"
         ]
       ]
+    },
+    "Backup_WAN_Policy": {
+      "columns": {
+        "name": {
+          "type": {
+            "key": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            }
+          },
+          "mutable": false
+        },
+        "backup_type": {
+          "type": {
+            "key": {
+              "type": "string",
+              "enum": [
+                "set",
+                [
+                  "socks5",
+                  "ipsec",
+                  "wireguard",
+                  "lan-route-uplink"
+                ]
+              ]
+            }
+          },
+          "mutable": false
+        },
+        "enabled": {
+          "type": {
+            "key": {
+              "type": "boolean"
+            }
+          }
+        },
+        "discovery_service": {
+          "type": {
+            "key": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "min": 0,
+            "max": 1
+          }
+        },
+        "connectivity_check": {
+          "type": {
+            "key": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 63
+            },
+            "min": 0,
+            "max": 1
+          }
+        },
+        "if_name": {
+          "type": {
+            "key": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64
+            },
+            "min": 0,
+            "max": 1
+          }
+        },
+        "username": {
+          "type": {
+            "key": {
+              "type": "string",
+              "minLength": 0,
+              "maxLength": 255
+            },
+            "min": 0,
+            "max": 1
+          }
+        },
+        "password": {
+          "type": {
+            "key": {
+              "type": "string",
+              "minLength": 0,
+              "maxLength": 255
+            },
+            "min": 0,
+            "max": 1
+          }
+        },
+        "other_config": {
+          "type": {
+            "key": "string",
+            "value": "string",
+            "min": 0,
+            "max": "unlimited"
+          }
+        },
+        "os_persist": {
+          "type": {
+            "key": {
+              "type": "boolean"
+            }
+          }
+        }
+      },
+      "indexes": [
+        [
+          "name"
+        ]
+      ],
+      "isRoot": true,
+      "maxRows": 1
+    },
+    "MDNS_Service": {
+      "columns": {
+        "name": {
+          "type": {
+            "key": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            }
+          },
+          "mutable": false
+        },
+        "enabled": {
+          "type": {
+            "key": {
+              "type": "boolean"
+            }
+          }
+        },
+        "service_type": {
+          "type": {
+            "key": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            }
+          }
+        },
+        "interface": {
+          "type": {
+            "key": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64
+            }
+          }
+        },
+        "addr_family": {
+          "type": {
+            "key": {
+              "type": "string",
+              "enum": [
+                "set",
+                [
+                  "ipv4",
+                  "ipv6"
+                ]
+              ]
+            },
+            "min": 0,
+            "max": 1
+          }
+        },
+        "txt_filter": {
+          "type": {
+            "key": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 63
+            },
+            "min": 0,
+            "max": 32
+          }
+        },
+        "os_persist": {
+          "type": {
+            "key": {
+              "type": "boolean"
+            }
+          }
+        }
+      },
+      "indexes": [
+        [
+          "name"
+        ]
+      ],
+      "isRoot": true
+    },
+    "Discovered_Service": {
+      "columns": {
+        "name": {
+          "type": {
+            "key": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            }
+          }
+        },
+        "protocol": {
+          "type": {
+            "key": {
+              "type": "string",
+              "enum": [
+                "set",
+                [
+                  "mdns",
+                  "upnp"
+                ]
+              ]
+            }
+          }
+        },
+        "source": {
+          "type": {
+            "key": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            }
+          }
+        },
+        "interface": {
+          "type": {
+            "key": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64
+            }
+          }
+        },
+        "addr_family": {
+          "type": {
+            "key": {
+              "type": "string",
+              "enum": [
+                "set",
+                [
+                  "ipv4",
+                  "ipv6"
+                ]
+              ]
+            }
+          }
+        },
+        "hostname": {
+          "type": {
+            "key": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 256
+            },
+            "min": 0,
+            "max": 1
+          }
+        },
+        "address": {
+          "type": {
+            "key": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 49
+            }
+          }
+        },
+        "port": {
+          "type": {
+            "key": {
+              "type": "integer"
+            }
+          }
+        },
+        "txt": {
+          "type": {
+            "key": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64
+            },
+            "value": {
+              "type": "string",
+              "minLength": 0,
+              "maxLength": 256
+            },
+            "min": 0,
+            "max": 32
+          }
+        },
+        "last_seen": {
+          "type": {
+            "key": {
+              "type": "integer"
+            }
+          }
+        }
+      },
+      "indexes": [
+        [
+          "name",
+          "source",
+          "protocol",
+          "addr_family"
+        ]
+      ],
+      "isRoot": true
+    },
+    "SOCKS5_Config": {
+      "columns": {
+        "name": {
+          "type": {
+            "key": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            }
+          },
+          "mutable": false
+        },
+        "address": {
+          "type": {
+            "key": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 49
+            },
+            "min": 1,
+            "max": 1
+          }
+        },
+        "port": {
+          "type": {
+            "key": {
+              "type": "integer",
+              "minInteger": 1,
+              "maxInteger": 65535
+            },
+            "min": 0,
+            "max": 1
+          }
+        },
+        "udp_relay": {
+          "type": {
+            "key": {
+              "type": "string",
+              "enum": [
+                "set",
+                [
+                  "tcp",
+                  "udp"
+                ]
+              ]
+            },
+            "min": 0,
+            "max": 1
+          }
+        },
+        "username": {
+          "type": {
+            "key": {
+              "type": "string",
+              "minLength": 0,
+              "maxLength": 255
+            },
+            "min": 0,
+            "max": 1
+          }
+        },
+        "password": {
+          "type": {
+            "key": {
+              "type": "string",
+              "minLength": 0,
+              "maxLength": 255
+            },
+            "min": 0,
+            "max": 1
+          }
+        },
+        "mark": {
+          "type": {
+            "key": {
+              "type": "integer",
+              "minInteger": 0,
+              "maxInteger": 2147483647
+            },
+            "min": 0,
+            "max": 1
+          }
+        },
+        "other_config": {
+          "type": {
+            "key": {
+              "type": "string",
+              "maxLength": 64
+            },
+            "value": {
+              "type": "string",
+              "maxLength": 64
+            },
+            "min": 0,
+            "max": 64
+          }
+        }
+      },
+      "indexes": [
+        [
+          "name"
+        ]
+      ],
+      "isRoot": true
+    },
+    "SOCKS5_State": {
+      "columns": {
+        "name": {
+          "type": {
+            "key": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            }
+          },
+          "mutable": false
+        },
+        "if_name": {
+          "type": {
+            "key": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64
+            },
+            "min": 0,
+            "max": 1
+          }
+        },
+        "status": {
+          "type": {
+            "key": {
+              "type": "string",
+              "enum": [
+                "set",
+                [
+                  "active",
+                  "pending",
+                  "failed"
+                ]
+              ]
+            }
+          }
+        },
+        "address": {
+          "type": {
+            "key": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 49
+            },
+            "min": 1,
+            "max": 1
+          }
+        },
+        "port": {
+          "type": {
+            "key": {
+              "type": "integer",
+              "minInteger": 1,
+              "maxInteger": 65535
+            },
+            "min": 0,
+            "max": 1
+          }
+        },
+        "mark": {
+          "type": {
+            "key": {
+              "type": "integer",
+              "minInteger": 0,
+              "maxInteger": 2147483647
+            },
+            "min": 0,
+            "max": 1
+          }
+        }
+      },
+      "indexes": [
+        [
+          "name"
+        ]
+      ],
+      "isRoot": true
     }
   }
 }

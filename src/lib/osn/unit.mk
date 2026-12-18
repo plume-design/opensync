@@ -119,6 +119,12 @@ UNIT_SRC += $(if $(CONFIG_OSN_BACKEND_IPSEC_NULL),src/osn_ipsec_null.c)
 UNIT_SRC += $(if $(CONFIG_OSN_BACKEND_TUNNEL_IFACE_LINUX),src/osn_tunnel_iface_linux.c)
 UNIT_SRC += $(if $(CONFIG_OSN_BACKEND_TUNNEL_IFACE_NULL),src/osn_tunnel_iface_null.c)
 
+UNIT_SRC += $(if $(CONFIG_OSN_BACKEND_MDNS_SERVICE_AVAHI),src/osn_mdns_avahi.c)
+UNIT_SRC += $(if $(CONFIG_OSN_BACKEND_MDNS_SERVICE_NULL),src/osn_mdns_null.c)
+
+UNIT_SRC += $(if $(CONFIG_OSN_BACKEND_SOCKS5_CLIENT_HEVTUN),src/osn_socks5_client_hevtun.c)
+UNIT_SRC += $(if $(CONFIG_OSN_BACKEND_SOCKS5_CLIENT_NULL),src/osn_socks5_client_null.c)
+
 UNIT_SRC += $(if $(CONFIG_OSN_BACKEND_TC_LINUX),src/osn_tc_linux.c)
 UNIT_SRC += $(if $(CONFIG_OSN_BACKEND_BRIDGING_NULL),src/osn_bridge_null.c)
 UNIT_SRC += $(if $(CONFIG_OSN_BACKEND_LINUX_BRIDGING),src/osn_bridge_linux.c)
@@ -168,6 +174,8 @@ UNIT_SRC += $(if $(CONFIG_OSN_LINUX_MLD),src/linux/lnx_mld.c)
 UNIT_SRC += $(if $(or $(CONFIG_OSN_LINUX_IGMP),$(CONFIG_OSN_LINUX_MLD)),src/linux/lnx_mcast_bridge.c)
 UNIT_SRC += $(if $(CONFIG_OSN_VPN_IPSEC),src/linux/strongswan.c)
 UNIT_SRC += $(if $(CONFIG_OSN_LINUX_TUNNEL_IFACE),src/linux/lnx_tunnel_iface.c)
+UNIT_SRC += $(if $(CONFIG_OSN_LINUX_MDNS_SERVICE),src/linux/avahi.c)
+UNIT_SRC += $(if $(CONFIG_OSN_LINUX_SOCKS5_CLIENT),src/linux/socks5_hevtun.c)
 UNIT_SRC += src/linux/udhcp_const.c
 UNIT_SRC += $(if $(CONFIG_OSN_LINUX_TC),src/linux/lnx_tc.c)
 UNIT_SRC += $(if $(CONFIG_OSN_LINUX_ROUTE_RULE_IP),src/linux/lnx_route_rule_iproute.c)

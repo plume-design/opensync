@@ -39,6 +39,7 @@ UNIT_SRC += src/ow_conf.c
 UNIT_SRC += src/ow_conf_rsno.c
 UNIT_SRC += src/ow_conf_barrier.c
 UNIT_SRC += src/ow_frm_inject_file.c
+UNIT_SRC += src/ow_confsync_postpone_file.c
 UNIT_SRC += $(if $(wildcard $(PKG_CONFIG_SYSROOT_DIR)/usr/include/ccsp)$(wildcard $(UNIT_PATH)/inc/ccsp),src/ow_webconfig.c,)
 UNIT_SRC += src/ow_sta_conn.c
 UNIT_SRC += src/ow_ovsdb.c

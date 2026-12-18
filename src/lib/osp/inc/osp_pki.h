@@ -28,18 +28,23 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 #define OSP_PKI_H_INCLUDED
 
 #include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
 #include <time.h>
 
 /**
  * Check if the certificate denoted by `label` and return the start date, expire
  * date and the subject line.
  *
+ * The dates are Unix times in 64 bits, independent of the size of time_t, so
+ * that certificates expiring after 2038-01-19 are handled on 32-bit systems.
+ *
  * If `label` is NULL, the defualt certificate is checked.
  *
  * @return It returns true if the certificate exists and is correct,
  *         otherwise it returns false.
  */
-bool osp_pki_cert_info(const char *label, time_t *start_date, time_t *expire_date, char *sub, size_t sub_sz);
+bool osp_pki_cert_info(const char *label, int64_t *start_date, int64_t *expire_date, char *sub, size_t sub_sz);
 
 /**
  * Generate and return a new CSR (certificate signing request) for certificates

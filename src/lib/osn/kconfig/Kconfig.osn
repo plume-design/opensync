@@ -19,6 +19,7 @@ menuconfig OSN_LINUX_ENABLED
             - IPsec support (via strongSwan)
             - Packet Classifier support (via tc)
             - Policy Routing support (via iproute2)
+            - mDNS service discovery support (via avahi)
 
 if OSN_LINUX_ENABLED
     config OSN_LINUX_NETIF
@@ -846,5 +847,78 @@ if OSN_LINUX_ENABLED
                 MAP-E features, such as FMR rules)
 
     endchoice
+
+    menuconfig OSN_LINUX_MDNS_SERVICE
+        bool "OpenSync mDNS service discovery support"
+        default n
+        help
+            mDNS/DNS-SD service discovery implemented with avahi-daemon and
+            avahi-browse. This is the Linux implementation used by the
+            avahi backend of the OSN mDNS API (osn_mdns).
+
+        if OSN_LINUX_MDNS_SERVICE
+            config OSN_LINUX_MDNS_SERVICE_AVAHI_CONF
+                string "Path to the avahi-daemon configuration file"
+                default "/var/etc/avahi/avahi-daemon.conf"
+                help
+                    Full path to the avahi-daemon configuration file. The file
+                    is written by OpenSync and passed
+                    to avahi-daemon with the -f option.
+
+            config OSN_LINUX_MDNS_SERVICE_AVAHI_DAEMON_BIN
+                string "Path to the avahi-daemon binary"
+                default "/usr/sbin/avahi-daemon"
+                help
+                    Full path to the avahi-daemon binary
+
+            config OSN_LINUX_MDNS_SERVICE_AVAHI_BROWSE_BIN
+                string "Path to the avahi-browse binary"
+                default "/usr/bin/avahi-browse"
+                help
+                    Full path to the avahi-browse binary
+
+            config OSN_LINUX_MDNS_SERVICE_AVAHI_DAEMON_PID_PATH
+                string "Path to the avahi-daemon pid file"
+                default "/var/run/avahi-daemon/pid"
+                help
+                    Full path to the pid file written by avahi-daemon. It is
+                    used to terminate stale avahi-daemon instances, for
+                    instance after a manager restart.
+        endif
+
+
+    menuconfig OSN_LINUX_SOCKS5_CLIENT
+        bool "OpenSync SOCKS5 client support"
+        default n
+        help
+            OpenSync SOCKS5 client support
+
+        if OSN_LINUX_SOCKS5_CLIENT
+            config OSN_LINUX_SOCKS5_CLIENT_HEVTUN_CONF_DIR
+                string "Directory with hev-socks5-tunnel configuration files"
+                default "/tmp/hev-socks5-tun"
+                help
+                    Directory where OpenSync writes one hev-socks5-tunnel
+                    configuration file per SOCKS5 tunnel.
+
+                    OpenSync creates the directory, but not its parents:
+                    the parent directory must exist.
+
+            config OSN_LINUX_SOCKS5_CLIENT_HEVTUN_BIN
+                string "Path to hev-socks5-tunnel binary"
+                default "/usr/sbin/hev-socks5-tunnel"
+                help
+                    Full path to the hev-socks5-tunnel binary
+
+            config OSN_LINUX_SOCKS5_CLIENT_HEVTUN_ADDR_PREF
+                string "Prefix for the tunnel interface /32 address"
+                default ""
+                help
+                    An address <prefix>.<seq_num>/32 will be assigned to the
+                    tunnel interface.
+
+                    If set to an empty string no addresses will be assigned
+                    to hev tunnel interfaces.
+        endif
 
 endif

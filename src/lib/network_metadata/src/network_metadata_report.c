@@ -311,6 +311,14 @@ bool net_md_close_active_window(struct net_md_aggregator *aggr)
     /* Set the number of stats counters */
     window->num_stats = aggr->stats_cur_idx;
 
+    /* compare the provisioned stats with the reported ones */
+    LOGT("%s: aggr %p type 0x%x active_accs %zu max_reports %zu "
+         "provisioned %zu (%zu bytes) reported %zu dropped %zu total_flows %zu",
+         __func__, (void *)aggr, aggr->report_flow_type, aggr->active_accs,
+         aggr->max_reports, window->provisioned_stats,
+         window->provisioned_stats * (sizeof(struct flow_stats *) + sizeof(struct flow_stats)),
+         window->num_stats, window->dropped_stats, aggr->total_flows);
+
     /* Bump up the active window index */
     aggr->windows_cur_idx++;
 

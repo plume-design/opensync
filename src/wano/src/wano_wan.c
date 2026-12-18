@@ -286,7 +286,7 @@ bool wano_wan_is_last_config(const wano_wan_t *ww)
 }
 
 /*
- * Return true if the current priority group contains a VLAN or STA config but
+ * Return true if the current priority group contains a VLAN config but
  * no other connection-type config (DHCP, PPPoE, static_ipv4). In that case
  * DHCP is implied and should always be attempted on the resulting interface,
  * even if this is not the last (lowest) priority config.
@@ -305,7 +305,6 @@ bool wano_wan_implies_dhcp(const wano_wan_t *ww)
         switch (wcc->wcc_wan_config.wc_type)
         {
             case WC_TYPE_VLAN:
-            case WC_TYPE_STA:
                 have_implier = true;
                 break;
 
@@ -334,19 +333,11 @@ bool wano_wan_config_get(wano_wan_t *ww, enum wano_wan_config_type type, struct 
 
     /*
      * Interface binding filter:
-     * - Dynamic pipelines (STA): skip configs without explicit binding
      * - All pipelines: skip configs bound to a different interface
      * - "all" binding: matches any pipeline
      */
     const char *bind_ifname = wcc->wcc_wan_config.wc_bind_ifname;
     const char *bind_iftype = wcc->wcc_wan_config.wc_bind_iftype;
-    bool has_binding = (bind_ifname[0] != '\0' || bind_iftype[0] != '\0');
-
-    /* Dynamic pipelines require explicit binding (or "all") */
-    if (ww->ww_dynamic && !has_binding)
-    {
-        return false;
-    }
 
     /* Check if_name binding */
     if (bind_ifname[0] != '\0'
@@ -477,10 +468,6 @@ bool wano_wan_status_update(enum wano_wan_config_type type, int64_t priority)
 
         case WC_TYPE_DHCP:
             typestr = "dhcp";
-            break;
-
-        case WC_TYPE_STA:
-            typestr = "sta";
             break;
     }
 
@@ -716,48 +703,8 @@ bool wano_wan_config_from_schema(struct wano_wan_config *wc, struct schema_WAN_C
     }
     else if (strcmp(schema->type, "sta") == 0)
     {
-        const char *ssid;
-        const char *key;
-        const char *encryption;
-
-        ssid = wano_wan_config_other_config_get(schema, "ssid");
-        if (ssid == NULL || ssid[0] == '\0')
-        {
-            LOG(ERR, "wan_config: STA config is missing the required `ssid` setting.");
-            return false;
-        }
-
-        key = wano_wan_config_other_config_get(schema, "key");
-        encryption = wano_wan_config_other_config_get(schema, "encryption");
-        const char *sta_ifname = wano_wan_config_other_config_get(schema, "if_name");
-
-        const char *connectivity_check = wano_wan_config_other_config_get(schema, "connectivity_check");
-        const char *inet_role = wano_wan_config_other_config_get(schema, "inet_role");
-        const char *test_connection = wano_wan_config_other_config_get(schema, "test_connection");
-
-        wc->wc_type = WC_TYPE_STA;
-        STRSCPY(wc->wc_type_sta.wc_ssid, ssid);
-        if (key != NULL) STRSCPY(wc->wc_type_sta.wc_key, key);
-        if (encryption != NULL) STRSCPY(wc->wc_type_sta.wc_encryption, encryption);
-        if (sta_ifname != NULL) STRSCPY(wc->wc_type_sta.wc_ifname, sta_ifname);
-        if (connectivity_check != NULL) STRSCPY(wc->wc_type_sta.wc_connectivity_check, connectivity_check);
-        if (inet_role != NULL) STRSCPY(wc->wc_type_sta.wc_inet_role, inet_role);
-        wc->wc_type_sta.wc_test_connection = (test_connection != NULL) && (strcmp(test_connection, "true") == 0);
-
-        const char *scan_timeout_str = wano_wan_config_other_config_get(schema, "sta_scan_timeout");
-        if (scan_timeout_str != NULL)
-        {
-            int t = atoi(scan_timeout_str);
-            if (t > 0)
-            {
-                wc->wc_type_sta.wc_scan_timeout_exists = true;
-                wc->wc_type_sta.wc_scan_timeout = t;
-            }
-            else
-            {
-                LOG(WARN, "wan_config: Invalid sta_scan_timeout=%d, ignoring.", t);
-            }
-        }
+        /* A STA backup uplink policy: handled by BWM, not a WAN pipeline config */
+        return false;
     }
     else
     {
@@ -802,15 +749,6 @@ bool wano_wan_config_schema_set(struct schema_WAN_Config *schema)
     ds_tree_insert(&g_wano_wan_config_list, wcc, &wcc->wcc_wan_config);
     ds_tree_insert(&g_wano_wan_config_cache, wcc, wcc->wcc_uuid.uuid);
 
-    /* Notify STA module on type=sta config changes */
-    if (wcc->wcc_wan_config.wc_type == WC_TYPE_STA)
-    {
-        wano_sta_config_update(
-                wcc->wcc_uuid.uuid,
-                wcc->wcc_wan_config.wc_priority,
-                &wcc->wcc_wan_config.wc_type_sta);
-    }
-
     return true;
 }
 
@@ -822,12 +760,6 @@ bool wano_wan_config_schema_del(struct schema_WAN_Config *schema)
     if (wcc == NULL)
     {
         return false;
-    }
-
-    /* Notify STA module on type=sta config removal */
-    if (wcc->wcc_wan_config.wc_type == WC_TYPE_STA)
-    {
-        wano_sta_config_remove(wcc->wcc_uuid.uuid);
     }
 
     ds_tree_remove(&g_wano_wan_config_list, wcc);

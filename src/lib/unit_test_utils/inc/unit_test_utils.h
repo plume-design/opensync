@@ -104,4 +104,13 @@ int ut_fini(void);
  * @brief check if ovsdb-server and ovsh are available on the platform
  */
 bool unit_test_check_ovs(void);
+
+/*
+ * @brief Heap memory in use, in bytes
+ *
+ * Meant for leak checks: compare the value before and after an operation.
+ * Uses mallinfo2() on glibc 2.33 and later and mallinfo() on older glibc.
+ * Returns 0 with other C libraries, which turns such checks into no-ops.
+ */
+size_t ut_heap_in_use(void);
 #endif /* UNIT_TEST_UTILS_H_INCLUDED */

@@ -528,7 +528,8 @@ osw_drv_nl80211_request_sta_state_cb(struct osw_drv *drv,
         LOGI(LOG_PREFIX_STA(phy_name, vif_name, sta_addr, "does not exist, reporting empty"));
         struct osw_drv_sta_state state = {0};
         osw_drv_report_sta_state(drv, phy_name, vif_name, sta_addr, &state);
-        nl_80211_poll_stas(m->nl_80211, vif->info);
+        /* The vif can be gone already, eg. a deleted AP_VLAN */
+        if (vif != NULL) nl_80211_poll_stas(m->nl_80211, vif->info);
         return;
     }
 

@@ -36,12 +36,12 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 #include "log.h"
 #include "nm2.h"
 #include "os_time.h"
+#include "ovsdb_sync.h"
 #include "ovsdb_table.h"
 
 #define MODULE_ID LOG_MODULE_ID_ARES
 
 static ovsdb_table_t table_FQDN_Resolve;
-static ovsdb_table_t table_Openflow_Tag;
 static ovsdb_table_t table_Openflow_Local_Tag;
 
 static struct evx_ares g_ares;
@@ -317,25 +317,26 @@ void nm2_fqdn_get_addrinfo_results(
 
 bool nm2_fqdn_update_ovsdb_openflow_tag(char *tag, char ips[][INET6_ADDRSTRLEN], int num)
 {
-    struct schema_Openflow_Tag s;
+    json_t *values;
+    json_t *row;
     int i;
     if (!*tag)
     {
         // empty tag, ignore
         return true;
     }
-    MEMZERO(s);
-    s._partial_update = true;
-    SCHEMA_SET_STR(s.name, tag);
+    values = json_array();
     for (i = 0; i < num; ++i)
     {
-        SCHEMA_VAL_APPEND(s.device_value, ips[i]);
+        json_array_append_new(values, json_string(ips[i]));
     }
-    // mark present so that the field gets deleted
+    // device_value is always written so that it gets cleared
     // if there are no ip entries (num_ips == 0)
-    s.device_value_present = true;
+    row = json_pack("{ s : s, s : o }",
+            SCHEMA_COLUMN(Openflow_Tag, name), tag,
+            SCHEMA_COLUMN(Openflow_Tag, device_value), ovsdb_tran_array_to_set(values, true));
     // upsert: insert if tag name does not exist
-    return ovsdb_table_upsert(&table_Openflow_Tag, &s, false);
+    return ovsdb_sync_upsert(SCHEMA_TABLE(Openflow_Tag), SCHEMA_COLUMN(Openflow_Tag, name), tag, row, NULL);
 }
 
 bool nm2_fqdn_update_ovsdb_openflow_local_tag(char *tag, char ips[][INET6_ADDRSTRLEN], int num)
@@ -350,6 +351,12 @@ bool nm2_fqdn_update_ovsdb_openflow_local_tag(char *tag, char ips[][INET6_ADDRST
     MEMZERO(s);
     s._partial_update = true;
     SCHEMA_SET_STR(s.name, tag);
+    if (num > (int)ARRAY_SIZE(s.values))
+    {
+        LOGW("fqdn local tag '%s': %d ips exceed capacity %zu, truncating",
+             tag, num, ARRAY_SIZE(s.values));
+        num = ARRAY_SIZE(s.values);
+    }
     for (i = 0; i < num; ++i)
     {
         SCHEMA_VAL_APPEND(s.values, ips[i]);
@@ -458,11 +465,22 @@ update_timer:
     }
 }
 
+static int nm2_fqdn_addrinfo_count(struct ares_addrinfo *result)
+{
+    struct ares_addrinfo_node *node;
+    int count = 0;
+    for (node = result->nodes; node; node = node->ai_next)
+    {
+        count++;
+    }
+    return count;
+}
+
 void nm2_fqdn_ares_addrinfo_cb(void *arg, int status, int timeouts, struct ares_addrinfo *result)
 {
     fqdn_entry_t *e = arg;
-    const int MAX_IPS = C_FIELD_SZ(struct schema_Openflow_Tag, device_value);
-    char ips[MAX_IPS][INET6_ADDRSTRLEN];
+    char (*ips)[INET6_ADDRSTRLEN] = NULL;
+    int max_ips;
     int num_ips;
     int ttl = 0;
     int min_ttl = 0;
@@ -489,12 +507,14 @@ void nm2_fqdn_ares_addrinfo_cb(void *arg, int status, int timeouts, struct ares_
         goto out;
     }
     LOGT("%s ares[%s] success '%s'", __func__, e->server, e->fqdn);
+    max_ips = nm2_fqdn_addrinfo_count(result);
+    if (max_ips > 0) ips = CALLOC(max_ips, sizeof(*ips));
     // update ovsdb ipv4 tag
-    nm2_fqdn_get_addrinfo_results(e, &e->ipv4, result, ips, MAX_IPS, &num_ips, &ttl);
+    nm2_fqdn_get_addrinfo_results(e, &e->ipv4, result, ips, max_ips, &num_ips, &ttl);
     nm2_fqdn_update_ovsdb_tag(e, &e->ipv4, ips, num_ips);
     if (min_ttl == 0 || ttl < min_ttl) min_ttl = ttl;
     // update ovsdb ipv6 tag
-    nm2_fqdn_get_addrinfo_results(e, &e->ipv6, result, ips, MAX_IPS, &num_ips, &ttl);
+    nm2_fqdn_get_addrinfo_results(e, &e->ipv6, result, ips, max_ips, &num_ips, &ttl);
     nm2_fqdn_update_ovsdb_tag(e, &e->ipv6, ips, num_ips);
     if (min_ttl == 0 || ttl < min_ttl) min_ttl = ttl;
     e->state = FQDN_ENTRY_SUCCESS;
@@ -506,6 +526,7 @@ out:
     e->busy = false;
     nm2_fqdn_schedule_entry(e);
 ares_free:
+    FREE(ips);
     if (result) ares_freeaddrinfo(result);
 }
 
@@ -837,7 +858,6 @@ bool nm2_fqdn_resolve_init(void)
     LOG(DEBUG, "Initializing NM FQDN_Resolve monitor.");
     OVSDB_TABLE_INIT(FQDN_Resolve, fqdn);
     OVSDB_TABLE_MONITOR(FQDN_Resolve, false);
-    OVSDB_TABLE_INIT(Openflow_Tag, name);
     OVSDB_TABLE_INIT(Openflow_Local_Tag, name);
     evx_init_ares(EV_DEFAULT, &g_ares, NULL);
     return true;

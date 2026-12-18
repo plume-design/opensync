@@ -347,6 +347,96 @@ void test_val_in_tag_group(void)
 }
 
 
+static json_t *
+json_tag_row(const char *name, size_t num_device, json_t *cloud_value)
+{
+    char mac[32];
+    json_t *values;
+    size_t i;
+
+    values = json_array();
+    for (i = 0; i < num_device; i++)
+    {
+        snprintf(mac, sizeof(mac), "02:00:00:00:%02zx:%02zx", i >> 8, i & 0xff);
+        json_array_append_new(values, json_string(mac));
+    }
+
+    return json_pack("{ s : s, s : [ s, o ], s : o }",
+                     "name", name,
+                     "device_value", "set", values,
+                     "cloud_value", cloud_value);
+}
+
+
+static size_t
+tag_values_count(const char *name)
+{
+    om_tag_list_entry_t *tle;
+    om_tag_t *tag;
+    size_t count;
+
+    tag = om_tag_find_by_name(name, false);
+    if (tag == NULL) return 0;
+
+    count = 0;
+    ds_tree_foreach(&tag->values, tle) count++;
+
+    return count;
+}
+
+
+void
+test_tag_from_json_large(void)
+{
+    json_t *row;
+    bool ret;
+
+    /* Well above any fixed schema struct capacity, cloud_value as a bare atom */
+    row = json_tag_row("big_tag", 2048, json_string("cloud_only"));
+    ret = om_tag_add_from_json(row);
+    json_decref(row);
+    TEST_ASSERT_TRUE(ret);
+    TEST_ASSERT_EQUAL_UINT(2049, tag_values_count("big_tag"));
+    TEST_ASSERT_TRUE(om_tag_in("02:00:00:00:00:00", "${@big_tag}"));
+    TEST_ASSERT_TRUE(om_tag_in("02:00:00:00:07:ff", "${@big_tag}"));
+    TEST_ASSERT_TRUE(om_tag_in("cloud_only", "${#big_tag}"));
+    TEST_ASSERT_FALSE(om_tag_in("cloud_only", "${@big_tag}"));
+
+    /* Shrink the device values and turn cloud_value into an empty set */
+    row = json_tag_row("big_tag", 1024, json_pack("[ s, [] ]", "set"));
+    ret = om_tag_update_from_json(row);
+    TEST_ASSERT_TRUE(ret);
+    TEST_ASSERT_EQUAL_UINT(1024, tag_values_count("big_tag"));
+    TEST_ASSERT_TRUE(om_tag_in("02:00:00:00:03:ff", "${@big_tag}"));
+    TEST_ASSERT_FALSE(om_tag_in("02:00:00:00:04:00", "${@big_tag}"));
+    TEST_ASSERT_FALSE(om_tag_in("cloud_only", "${big_tag}"));
+
+    ret = om_tag_remove_from_json(row);
+    json_decref(row);
+    TEST_ASSERT_TRUE(ret);
+    TEST_ASSERT_NULL(om_tag_find_by_name("big_tag", false));
+}
+
+
+void
+test_tag_from_json_invalid(void)
+{
+    json_t *row;
+    bool ret;
+
+    row = json_tag_row("bad_tag", 4, json_integer(1));
+    ret = om_tag_add_from_json(row);
+    json_decref(row);
+    TEST_ASSERT_FALSE(ret);
+    TEST_ASSERT_NULL(om_tag_find_by_name("bad_tag", false));
+
+    row = json_pack("{ s : [ s, [] ] }", "device_value", "set");
+    ret = om_tag_add_from_json(row);
+    json_decref(row);
+    TEST_ASSERT_FALSE(ret);
+}
+
+
 int
 main(int argc, char *argv[])
 {
@@ -361,6 +451,8 @@ main(int argc, char *argv[])
     RUN_TEST(test_type_of_tag);
     RUN_TEST(test_val_in_tag);
     RUN_TEST(test_val_in_tag_group);
+    RUN_TEST(test_tag_from_json_large);
+    RUN_TEST(test_tag_from_json_invalid);
 
     return ut_fini();
 }

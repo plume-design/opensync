@@ -151,6 +151,17 @@ bool osn_upnp_set(osn_upnp_t *self, enum osn_upnp_mode mode);
  */
 bool osn_upnp_get(osn_upnp_t *self, enum osn_upnp_mode *mode);
 
+/**
+ * Sets the external IPv4 address the UPnP server reports for external
+ * interface ifname. Use for interfaces without a usable IPv4 address of
+ * their own, e.g. MAP-E/MAP-T where the public address is shared. A running
+ * server using ifname as external interface is restarted on change.
+ *
+ * @param[in]   ifname  External interface name
+ * @param[in]   ext_ip  Public IPv4 address string or NULL to clear
+ */
+bool osn_upnp_ext_ip_set(const char *ifname, const char *ext_ip);
+
 /** @} OSN_UPNP */
 /** @} OSN_IPV4 */
 /** @} OSN */

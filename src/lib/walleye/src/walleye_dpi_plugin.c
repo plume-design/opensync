@@ -1662,9 +1662,14 @@ dpi_plugin_handler(struct fsm_session *session,
         return;
     }
 
-    /* Exit here if the flow requires more packets for classification */
+    /*
+     * Exit here if the flow requires more packets for classification.
+     * ARP is the exception: every ARP frame is a message of its own, and all
+     * ARP frames share one nfe connection. Keeping the stream would leave the
+     * next frame unparsed, so ARP ends its stream after each frame.
+     */
     res = rts_stream_matching(dpi->stream);
-    if (res != 0)
+    if (res != 0 && net_header_get_ethertype(net_parser) != ETH_P_ARP)
     {
         LOGT("%s: stream matching needs more packets", __func__);
         return;

@@ -532,6 +532,41 @@ nla_wiphy_is_radar_supported(struct nlattr *tb[])
     return false;
 }
 
+static bool
+nla_ext_feature_is_set(struct nlattr *tb[],
+                       enum nl80211_ext_feature_index feature)
+{
+    struct nlattr *features = tb[NL80211_ATTR_EXT_FEATURES];
+    if (features == NULL) return false;
+
+    const uint8_t *data = nla_data(features);
+    if (data == NULL) return false;
+
+    /* The attribute is a bitmap, one bit per
+     * nl80211_ext_feature_index, in little endian bit order. It
+     * is only as long as the highest feature the driver knows
+     * about, so anything past the end is simply not supported.
+     */
+    const size_t len = nla_len(features);
+    const size_t byte = feature / 8;
+    const size_t bit = feature % 8;
+    if (byte >= len) return false;
+
+    return (data[byte] & (1 << bit)) != 0;
+}
+
+static bool
+nla_wiphy_is_radar_offloaded(struct nlattr *tb[])
+{
+    /* Drivers that handle DFS in firmware do not necessarily
+     * advertise radar detect widths in their interface
+     * combinations, because the host never performs the
+     * detection itself. They do advertise the offload.
+     */
+    return nla_ext_feature_is_set(tb, NL80211_EXT_FEATURE_DFS_OFFLOAD)
+        || nla_ext_feature_is_set(tb, NL80211_EXT_FEATURE_RADAR_BACKGROUND);
+}
+
 static void
 nla_fill_radar_detect(enum osw_radar_detect *radar,
                       struct nlattr *tb[])
@@ -542,6 +577,11 @@ nla_fill_radar_detect(enum osw_radar_detect *radar,
      * specialization(s).
      */
     if (nla_wiphy_is_radar_supported(tb)) {
+        *radar = OSW_RADAR_DETECT_ENABLED;
+        return;
+    }
+
+    if (nla_wiphy_is_radar_offloaded(tb)) {
         *radar = OSW_RADAR_DETECT_ENABLED;
         return;
     }

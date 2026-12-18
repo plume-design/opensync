@@ -909,16 +909,18 @@ static int osw_conf_cmp_vif_wps_cred_list(struct ds_dlist *a, struct ds_dlist *b
 
         for(;cred != NULL;cred = ds_dlist_inext(&iter))
         {
-            tmp_r = strncmp(src_cred->cred.psk.str, cred->cred.psk.str, sizeof(*src_cred->cred.psk.str));
+            tmp_r = strncmp(src_cred->cred.psk.str, cred->cred.psk.str, sizeof(src_cred->cred.psk.str));
             if(tmp_r == 0) {
-                ds_dlist_iremove(&iter); /* item found marking jumping to next element from a */
+                /* item found, drop it from the tmp copy and jump to next element from a */
+                struct osw_conf_wps_cred *found = ds_dlist_iremove(&iter);
+                FREE(found);
                 break;
             }
         }
         if (tmp_r != 0) {
             /* element from a not found in b, cleaning */
             while (!ds_dlist_is_empty(&wps_cred_list_tmp)) {
-                struct osw_conf_net *cred;
+                struct osw_conf_wps_cred *cred;
                 cred = ds_dlist_remove_tail(&wps_cred_list_tmp);
                 FREE(cred);
             }
@@ -985,7 +987,11 @@ static int osw_conf_cmp_vif_radius_list(struct ds_dlist *a, struct ds_dlist *b)
         {
             tmp_r = osw_conf_cmp_vif_radius(src_radius, radius);
             if(tmp_r == 0) {
-                ds_dlist_iremove(&iter); /* item found marking jumping to next element from a */
+                /* item found, drop it from the tmp copy and jump to next element from a */
+                struct osw_conf_radius *found = ds_dlist_iremove(&iter);
+                FREE(found->radius.server);
+                FREE(found->radius.passphrase);
+                FREE(found);
                 break;
             }
         }
@@ -1081,7 +1087,9 @@ static int osw_conf_cmp_vif_net_list(struct ds_dlist *a, struct ds_dlist *b)
         {
             tmp_r = osw_conf_cmp_vif_net(src_net, net);
             if(tmp_r == 0) {
-                ds_dlist_iremove(&iter); /* item found marking jumping to next element from a */
+                /* item found, drop it from the tmp copy and jump to next element from a */
+                struct osw_conf_net *found = ds_dlist_iremove(&iter);
+                FREE(found);
                 break;
             }
         }
@@ -1245,9 +1253,12 @@ static int osw_conf_cmp_vif(struct osw_conf_vif *a, struct osw_conf_vif *b)
             }
             osw_ds_tree_pair_post(r, a_neigh_ft, b_neigh_ft);
 
-            osw_conf_cmp_vif_wps_cred_list(&a->u.ap.wps_cred_list, &b->u.ap.wps_cred_list);
-            osw_conf_cmp_vif_radius_list(&a->u.ap.radius_list, &b->u.ap.radius_list);
-            osw_conf_cmp_vif_radius_list(&a->u.ap.accounting_list, &b->u.ap.accounting_list);
+            r = osw_conf_cmp_vif_wps_cred_list(&a->u.ap.wps_cred_list, &b->u.ap.wps_cred_list);
+            if (r != 0) return r;
+            r = osw_conf_cmp_vif_radius_list(&a->u.ap.radius_list, &b->u.ap.radius_list);
+            if (r != 0) return r;
+            r = osw_conf_cmp_vif_radius_list(&a->u.ap.accounting_list, &b->u.ap.accounting_list);
+            if (r != 0) return r;
 
             osw_int_compare(r, a->u.ap.beacon_interval_tu, b->u.ap.beacon_interval_tu);
             osw_int_compare(r, a->u.ap.ssid_hidden, b->u.ap.ssid_hidden);
@@ -1464,6 +1475,80 @@ OSW_UT(osw_conf_ut_acl_changed)
     ds_tree_remove(&a, &acl1);
     ds_tree_remove(&a, &acl2);
     ds_tree_remove(&b, &acl3);
+}
+
+struct osw_conf_ut_eq {
+    struct ds_tree phy_tree;
+    struct osw_conf_phy phy;
+    struct osw_conf_vif vif;
+};
+
+static void
+osw_conf_ut_eq_init(struct osw_conf_ut_eq *t)
+{
+    memset(t, 0, sizeof(*t));
+    ds_tree_init(&t->phy_tree, ds_str_cmp, struct osw_conf_phy, conf_node);
+    t->phy.phy_name = (char *)"phy0";
+    ds_tree_init(&t->phy.vif_tree, ds_str_cmp, struct osw_conf_vif, phy_node);
+    t->vif.phy = &t->phy;
+    t->vif.vif_name = (char *)"vif0";
+    t->vif.vif_type = OSW_VIF_AP;
+    ds_tree_init(&t->vif.u.ap.acl_tree, (ds_key_cmp_t *)osw_hwaddr_cmp, struct osw_conf_acl, node);
+    ds_tree_init(&t->vif.u.ap.psk_tree, ds_int_cmp, struct osw_conf_psk, node);
+    ds_tree_init(&t->vif.u.ap.neigh_tree, (ds_key_cmp_t *)osw_hwaddr_cmp, struct osw_conf_neigh, node);
+    ds_tree_init(&t->vif.u.ap.neigh_ft_tree, (ds_key_cmp_t *)osw_hwaddr_cmp, struct osw_conf_neigh_ft, node);
+    ds_dlist_init(&t->vif.u.ap.wps_cred_list, struct osw_conf_wps_cred, node);
+    ds_dlist_init(&t->vif.u.ap.radius_list, struct osw_conf_radius, node);
+    ds_dlist_init(&t->vif.u.ap.accounting_list, struct osw_conf_radius, node);
+    ds_tree_insert(&t->phy.vif_tree, &t->vif, t->vif.vif_name);
+    ds_tree_insert(&t->phy_tree, &t->phy, t->phy.phy_name);
+}
+
+OSW_UT(osw_conf_ut_is_equal_ap_lists)
+{
+    struct osw_conf_ut_eq a;
+    struct osw_conf_ut_eq b;
+    struct osw_conf_wps_cred wps_a = { .cred = { .psk = { .str = "abcdefgh" } } };
+    struct osw_conf_wps_cred wps_b = { .cred = { .psk = { .str = "a1234567" } } };
+    struct osw_conf_wps_cred wps_c = { .cred = { .psk = { .str = "abcdefgh" } } };
+    char srv1[] = "10.0.0.1";
+    char srv2[] = "10.0.0.2";
+    char pass[] = "secret";
+    struct osw_conf_radius rad_a = { .radius = { .server = srv1, .passphrase = pass, .port = 1812 } };
+    struct osw_conf_radius rad_b = { .radius = { .server = srv2, .passphrase = pass, .port = 1812 } };
+    struct osw_conf_radius acc_a = { .radius = { .server = srv1, .passphrase = pass, .port = 1813 } };
+    struct osw_conf_radius acc_b = { .radius = { .server = srv2, .passphrase = pass, .port = 1813 } };
+
+    osw_conf_ut_eq_init(&a);
+    osw_conf_ut_eq_init(&b);
+
+    /* control: identical AP configs */
+    assert(osw_conf_is_equal(&a.phy_tree, &b.phy_tree) == true);
+
+    /* WPS PSKs sharing only the first character must differ */
+    ds_dlist_insert_tail(&a.vif.u.ap.wps_cred_list, &wps_a);
+    ds_dlist_insert_tail(&b.vif.u.ap.wps_cred_list, &wps_b);
+    assert(osw_conf_is_equal(&a.phy_tree, &b.phy_tree) == false);
+
+    /* same WPS PSK must be equal */
+    ds_dlist_remove(&b.vif.u.ap.wps_cred_list, &wps_b);
+    ds_dlist_insert_tail(&b.vif.u.ap.wps_cred_list, &wps_c);
+    assert(osw_conf_is_equal(&a.phy_tree, &b.phy_tree) == true);
+
+    /* different RADIUS server must differ */
+    ds_dlist_insert_tail(&a.vif.u.ap.radius_list, &rad_a);
+    ds_dlist_insert_tail(&b.vif.u.ap.radius_list, &rad_b);
+    assert(osw_conf_is_equal(&a.phy_tree, &b.phy_tree) == false);
+    ds_dlist_remove(&a.vif.u.ap.radius_list, &rad_a);
+    ds_dlist_remove(&b.vif.u.ap.radius_list, &rad_b);
+    assert(osw_conf_is_equal(&a.phy_tree, &b.phy_tree) == true);
+
+    /* different accounting server must differ */
+    ds_dlist_insert_tail(&a.vif.u.ap.accounting_list, &acc_a);
+    ds_dlist_insert_tail(&b.vif.u.ap.accounting_list, &acc_b);
+    assert(osw_conf_is_equal(&a.phy_tree, &b.phy_tree) == false);
+    ds_dlist_remove(&a.vif.u.ap.accounting_list, &acc_a);
+    ds_dlist_remove(&b.vif.u.ap.accounting_list, &acc_b);
 }
 
 OSW_UT(osw_conf_ut_mutator_ordering_1)

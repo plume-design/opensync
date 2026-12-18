@@ -30,10 +30,12 @@ UNIT_TYPE := TEST_BIN
 UNIT_SRC := test_ct_stats.c
 
 UNIT_CFLAGS += -Isrc/fcm/inc
+UNIT_CFLAGS += -Isrc/lib/data_report_tags/src
 
 UNIT_DEPS := src/lib/ct_stats
 UNIT_DEPS += src/lib/fcm_filter
 UNIT_DEPS += src/lib/network_metadata
+UNIT_DEPS += src/lib/data_report_tags
 UNIT_DEPS += src/lib/log
 UNIT_DEPS += src/lib/common
 UNIT_DEPS += src/lib/ustack

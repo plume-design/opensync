@@ -1,0 +1,13 @@
+config OSN_BACKEND_SOCKS5_CLIENT_NULL
+    bool "Null"
+    help
+        Use dummy implementation of SOCKS5 client
+
+config OSN_BACKEND_SOCKS5_CLIENT_HEVTUN
+    bool "hev-socks5-tunnel"
+    select OSN_LINUX_ENABLED
+    select OSN_LINUX_SOCKS5_CLIENT
+    help
+        Use the Linux hev-socks5-tunnel SOCKS5 client backend provided by
+        OpenSync.
+        Traffic routed into a TUN interface is forwarded through the proxy.

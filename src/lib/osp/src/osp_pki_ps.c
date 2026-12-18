@@ -63,7 +63,7 @@ static bool pki_ps_set_string(const char *label, const char *key, const char *va
 static char *pki_key_gen(arena_t *arena);
 static char *pki_pub_gen(arena_t *arena, const char *key);
 static bool pki_cert_verify(const char *crt);
-static bool pki_cert_info(const char *crt, time_t *start_date, time_t *expire_date, char *sub, size_t sub_sz);
+static bool pki_cert_info(const char *crt, int64_t *start_date, int64_t *expire_date, char *sub, size_t sub_sz);
 static bool pki_ps_write(int cert_dir, const char *path, const char *label, const char *key);
 static bool pki_safe_rename(int dir, const char *path);
 static void pdefer_memset_fn(void *data);
@@ -75,7 +75,7 @@ static bool arena_defer_sigblock(arena_t *arena);
  * Main API
  * ======================================================================
  */
-bool osp_pki_cert_info(const char *label, time_t *start_date, time_t *expire_date, char *sub, size_t sub_sz)
+bool osp_pki_cert_info(const char *label, int64_t *start_date, int64_t *expire_date, char *sub, size_t sub_sz)
 {
     ARENA_SCRATCH(scratch);
 
@@ -93,18 +93,18 @@ bool osp_pki_cert_info(const char *label, time_t *start_date, time_t *expire_dat
     }
 
     /* Verify the date and time */
-    time_t startdate;
-    time_t enddate;
+    int64_t startdate;
+    int64_t enddate;
     if (!pki_cert_info(crt, &startdate, &enddate, sub, sub_sz))
     {
         LOG(ERR, "osp_pki: %s: Unable to verify certificate expire date.", PKI_LABEL_STR(label));
         return false;
     }
 
-    time_t cvalid = enddate - time(NULL);
+    int64_t cvalid = enddate - (int64_t)time(NULL);
     if (cvalid < 0)
     {
-        time_t etime = -cvalid;
+        int64_t etime = -cvalid;
         LOG(NOTICE,
             "osp_pki: %s: Certificate expired %" PRId64 " days %" PRId64 " hours and %" PRId64 " minutes ago.",
             PKI_LABEL_STR(label),
@@ -805,14 +805,36 @@ bool pki_cert_verify(const char *crt)
 }
 
 /*
+ * Convert a UTC struct tm to Unix time in 64 bits. timegm() cannot be used as
+ * it is limited to time_t, which is 32 bits on some targets (glibc < 2.34,
+ * musl < 1.2) and fails for dates past 2038-01-19 03:14:07 UTC.
+ */
+static int64_t pki_tm_to_time(const struct tm *tm)
+{
+    int64_t y = (int64_t)tm->tm_year + 1900;
+    int64_t m = tm->tm_mon + 1;
+    int64_t d = tm->tm_mday;
+
+    /* Days since 1970-01-01 (proleptic Gregorian calendar) */
+    if (m <= 2) y--;
+    int64_t era = (y >= 0 ? y : y - 399) / 400;
+    int64_t yoe = y - era * 400;
+    int64_t doy = (153 * (m > 2 ? m - 3 : m + 9) + 2) / 5 + d - 1;
+    int64_t doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    int64_t days = era * 146097 + doe - 719468;
+
+    return days * 86400 + (int64_t)tm->tm_hour * 3600 + (int64_t)tm->tm_min * 60 + tm->tm_sec;
+}
+
+/*
  * Get the expiration date of the certificate
  */
-bool pki_cert_info(const char *crt, time_t *start_date, time_t *expire_date, char *sub, size_t sub_sz)
+bool pki_cert_info(const char *crt, int64_t *start_date, int64_t *expire_date, char *sub, size_t sub_sz)
 {
     ARENA_SCRATCH(scratch);
     struct tm tm;
-    time_t datestart;
-    time_t dateend;
+    int64_t datestart;
+    int64_t dateend;
 
     char *crtinfo =
             execssl_arena(scratch, crt, "x509", "-startdate", "-enddate", "-subject", "-nameopt", "compat", "-noout");
@@ -836,33 +858,22 @@ bool pki_cert_info(const char *crt, time_t *start_date, time_t *expire_date, cha
     /*
      * The certificate time is always assumed to be in UTC, however the tm
      * structure doesn't have any notion of timezones. Therefore we need to
-     * convert it to unix time by using timegm(), which is a non-portable
-     * function (not POSIX). Fortunately it is available in both uClibc and
-     * libmusl.
+     * convert it to unix time with pki_tm_to_time() (timegm() equivalent,
+     * see above).
      */
     if (strptime(strstart, "notBefore=%b %d %H:%M:%S %Y", &tm) == NULL)
     {
         LOG(ERR, "osp_pki: Error parsing certificate start date: %s", strstart);
         return false;
     }
-    datestart = timegm(&tm);
-    if (datestart == -1)
-    {
-        LOG(ERR, "osp_pki: Error converting certificate start date to Unix time.");
-        return false;
-    }
+    datestart = pki_tm_to_time(&tm);
 
     if (strptime(strend, "notAfter=%b %d %H:%M:%S %Y", &tm) == NULL)
     {
         LOG(ERR, "osp_pki: Error parsing certificate expiration date: %s", strend);
         return false;
     }
-    dateend = timegm(&tm);
-    if (dateend == -1)
-    {
-        LOG(ERR, "osp_pki: Error converting certificate expire date to Unix time.");
-        return false;
-    }
+    dateend = pki_tm_to_time(&tm);
 
     if (strncmp(subinfo, "subject=", strlen("subject=")) != 0)
     {

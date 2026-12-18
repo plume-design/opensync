@@ -141,4 +141,24 @@ bool upnp_server_stop(upnp_server_t *self);
  */
 bool upnp_server_started(const upnp_server_t *self);
 
+/**
+ * @brief Sets the external IPv4 address reported for external interface
+ * ifname (ext_ip= option), for interfaces without a usable IPv4 address
+ * (e.g. MAP). Applies on next server start.
+ *
+ * @param ifname external interface name
+ * @param ext_ip IPv4 address string or NULL to clear
+ * @return true when the stored value changed
+ */
+bool upnp_server_ext_ip_set(const char *ifname, const char *ext_ip);
+
+/**
+ * @brief Checks if ifname is attached as the external interface
+ *
+ * @param self ptr to upnp server object
+ * @param ifname interface name
+ * @return true when ifname is the external interface of this server
+ */
+bool upnp_server_is_external(const upnp_server_t *self, const char *ifname);
+
 #endif

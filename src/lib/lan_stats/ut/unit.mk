@@ -30,6 +30,7 @@ UNIT_TYPE := TEST_BIN
 UNIT_SRC := test_lan_stats.c
 
 UNIT_CFLAGS := -Isrc/fcm/inc
+UNIT_CFLAGS += -Isrc/lib/data_report_tags/src
 
 ifneq ($(CONFIG_FCM_OVS_CMD),y)
 UNIT_LDFLAGS := -lopenvswitch
@@ -41,6 +42,7 @@ UNIT_DEPS += src/lib/const
 UNIT_DEPS += src/lib/log
 UNIT_DEPS += src/lib/ovsdb
 UNIT_DEPS += src/lib/network_metadata
+UNIT_DEPS += src/lib/data_report_tags
 UNIT_DEPS += src/lib/fcm_filter
 UNIT_DEPS += src/lib/unity
 UNIT_DEPS += src/lib/unit_test_utils

@@ -357,7 +357,8 @@ nl_80211_vif_remove_invalid_stations(struct nl_80211 *nl,
 {
     const uint32_t ifindex = vif->pub.ifindex;
     struct nl_80211_sta_priv *sta;
-    ds_tree_foreach(&nl->map.sta_by_link, sta) {
+    struct nl_80211_sta_priv *tmp;
+    ds_tree_foreach_safe(&nl->map.sta_by_link, sta, tmp) {
         if (sta->pub.ifindex == ifindex) {
             if (sta->valid == false) {
                 LOGT("nl: 80211: removing invalid station: "PRI(os_macaddr_t), FMT(os_macaddr_t, sta->pub.addr));
@@ -383,6 +384,18 @@ nl_80211_cmd_dump_station_completed_cb(struct nl_cmd *cmd,
     struct nl_80211_vif_priv *vif = priv;
     struct nl_80211 *nl_80211 = vif->nl_80211;
     nl_80211_vif_remove_invalid_stations(nl_80211, vif);
+
+    if (vif->poll_stas_again_on_complete) {
+        vif->poll_stas_again_on_complete = false;
+        /* Don't re-dump after a failure (it would likely fail again
+         * after an error reply and an overrun rebuilds the map anyway)
+         */
+        if (nl_cmd_is_failed(cmd) == false) {
+            nl_80211_vif_mark_stations_invalid(nl_80211, vif);
+            nl_80211_cmd_dump_station_send(nl_80211, cmd, vif->pub.ifindex);
+        }
+    }
+
     nl_80211_notify_ready_try(nl_80211);
 }
 
@@ -400,6 +413,29 @@ nl_80211_vif_dump_stations(struct nl_80211 *nl,
     nl_cmd_set_response_fn(cmd, nl_80211_cmd_dump_station_response_cb, map);
     nl_cmd_set_completed_fn(cmd, nl_80211_cmd_dump_station_completed_cb, vif);
     nl_80211_cmd_dump_station_send(nl, vif->cmd_dump_station, ifindex);
+}
+
+/* A deleted netdev takes its stations with it, but the kernel
+ * does not always say so: hostapd tears down a WDS (4addr)
+ * AP_VLAN by moving the station back to the parent BSS
+ * (NL80211_CMD_SET_STATION, no DEL_STATION) and then deleting
+ * the AP_VLAN. Drop the stations of the ifindex while the vif
+ * is still mapped, so that sta_removed_fn subscribers can
+ * resolve its name.
+ */
+static void
+nl_80211_map_vif_drop_stations(struct nl_80211_map *map,
+                               uint32_t ifindex)
+{
+    struct nl_80211_sta_priv *sta;
+    struct nl_80211_sta_priv *tmp;
+
+    ds_tree_foreach_safe(&map->sta_by_link, sta, tmp) {
+        if (sta->pub.ifindex != ifindex) continue;
+        LOGD("nl: 80211: map: netdev#%"PRIu32"/"PRI(os_macaddr_t)": removing with netdev",
+             ifindex, FMT(os_macaddr_t, sta->pub.addr));
+        nl_80211_map_sta_set(map, ifindex, &sta->pub.addr, false);
+    }
 }
 
 static void
@@ -457,8 +493,11 @@ nl_80211_map_vif_set(struct nl_80211_map *map,
         }
     }
     else {
+        nl_80211_map_vif_drop_stations(map, ifindex);
         NL_80211_SUB_NOTIFY(map, vif_removed_fn, &vif->pub);
         nl_80211_sub_free_priv_all(&vif->sub_privs);
+        /* nl_cmd_free() runs completed_fn, which must not re-send the cmd */
+        vif->poll_stas_again_on_complete = false;
         nl_cmd_free(vif->cmd_dump_station);
         vif->cmd_dump_station = NULL;
         ds_tree_remove(&map->vif_by_name, vif);
@@ -1182,6 +1221,17 @@ nl_80211_poll_stas(struct nl_80211 *nl,
     if (pub == NULL) return;
 
     struct nl_80211_vif_priv *vif = container_of(pub, struct nl_80211_vif_priv, pub);
+
+    const bool would_interrupt_running_dump = nl_cmd_is_in_flight(vif->cmd_dump_station);
+    if (would_interrupt_running_dump) {
+        vif->poll_stas_again_on_complete = true;
+        return;
+    }
+
+    const bool dump_is_already_queued = nl_cmd_is_pending(vif->cmd_dump_station);
+    if (dump_is_already_queued) {
+        return;
+    }
 
     nl_80211_vif_mark_stations_invalid(nl, vif);
     nl_80211_vif_dump_stations(nl, vif);

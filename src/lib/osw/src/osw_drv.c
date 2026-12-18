@@ -344,6 +344,18 @@ osw_drv_sta_alloc(struct osw_drv_vif *vif, const struct osw_hwaddr *mac_addr)
     sta->vif = vif;
     osw_timer_init(&sta->ies_timeout, osw_drv_sta_ies_timeout_cb);
     ds_tree_insert(&vif->sta_tree, sta, &sta->mac_addr);
+
+    /* A processed vif that does not exist is freed by the
+     * next pass. A sta can still be attached to it in
+     * between, eg. by a report. Make the vif go through the
+     * motions again, so that osw_drv_vif_process_state()
+     * settles and drops the sta before the vif is freed.
+     */
+    if (vif->obj.state == OSW_DRV_OBJ_PROCESSED &&
+        vif->cur_state.exists == false) {
+        osw_drv_obj_set_state(&vif->obj, OSW_DRV_OBJ_INVALID);
+    }
+
     return sta;
 }
 
@@ -767,6 +779,13 @@ osw_drv_vif_is_settled(struct osw_drv_vif *vif)
     if (osw_drv_vif_stas_are_settled(vif) == false)
         return false;
 
+    /* Like a phy: a processed vif that does not exist is
+     * yet to be freed by the next pass.
+     */
+    if (vif->obj.state == OSW_DRV_OBJ_PROCESSED
+    &&  vif->cur_state.exists == false)
+        return false;
+
     return vif->obj.state == OSW_DRV_OBJ_PROCESSED;
 }
 
@@ -873,6 +892,17 @@ osw_drv_vif_alloc(struct osw_drv_phy *phy, const char *vif_name)
     ev_timer_init(&vif->resync, osw_drv_vif_resync_cb, 0, 0);
     ds_tree_init(&vif->sta_tree, osw_drv_sta_addr_cmp, struct osw_drv_sta, node);
     ds_tree_insert(&phy->vif_tree, vif, vif->vif_name);
+
+    /* Like a sta of a vif: a processed phy that does not
+     * exist is freed by the next pass. Make it go through
+     * the motions again, so that osw_drv_phy_process_state()
+     * settles and drops the vif before the phy is freed.
+     */
+    if (phy->obj.state == OSW_DRV_OBJ_PROCESSED &&
+        phy->cur_state.exists == false) {
+        osw_drv_obj_set_state(&phy->obj, OSW_DRV_OBJ_INVALID);
+    }
+
     return vif;
 }
 
@@ -883,6 +913,8 @@ osw_drv_vif_free(struct osw_drv_vif *vif)
     osw_timer_disarm(&vif->recent_channel_timeout);
     ev_timer_stop(EV_DEFAULT_ &vif->chan_sync);
     ev_timer_stop(EV_DEFAULT_ &vif->resync);
+    /* The stas would leak, pointing at the freed vif */
+    WARN_ON(ds_tree_is_empty(&vif->sta_tree) == false);
     ds_tree_remove(&vif->phy->vif_tree, vif);
     FREE(vif->vif_name);
     FREE(vif);
@@ -919,6 +951,7 @@ osw_drv_vif_assign_state(struct osw_drv_vif_state *dst,
             osw_radius_list_free(&ap_dst->acct_list);
             FREE(ap_dst->neigh_list.list);
             FREE(ap_dst->neigh_ft_list.list);
+            FREE(ap_dst->wps_cred_list.list);
             osw_passpoint_free_internal(&ap_dst->passpoint);
             break;
         case OSW_VIF_AP_VLAN:
@@ -945,6 +978,7 @@ osw_drv_vif_assign_state(struct osw_drv_vif_state *dst,
             osw_radius_list_copy(&ap_src->acct_list, &ap_dst->acct_list);
             ARRDUP(ap_src, ap_dst, neigh_list.list, neigh_list.count);
             ARRDUP(ap_src, ap_dst, neigh_ft_list.list, neigh_ft_list.count);
+            ARRDUP(ap_src, ap_dst, wps_cred_list.list, wps_cred_list.count);
             osw_passpoint_copy(&ap_src->passpoint, &ap_dst->passpoint);
             break;
         case OSW_VIF_AP_VLAN:
@@ -2790,7 +2824,13 @@ osw_drv_vif_process_state(struct osw_drv_vif *vif)
 
     osw_drv_vif_process_state_vsta(vif);
 
-    if (removed == true) {
+    /* Not only a removed vif: a vif that never existed
+     * (created by a report for a vif that is already gone)
+     * can hold stas too. Settle and drop them before the vif
+     * is processed. Processing invalidates the stas, which
+     * would drop the reply of an in-flight sta request.
+     */
+    if (vif->new_state.exists == false) {
         if (osw_drv_vif_stas_are_settled(vif) == false) {
             return;
         }
@@ -3075,6 +3115,8 @@ osw_drv_phy_free(struct osw_drv_phy *phy)
     g_osw_drv_work_done = true;
     ev_timer_stop(EV_DEFAULT_ &phy->cac_sync);
     ev_timer_stop(EV_DEFAULT_ &phy->nol_sync);
+    /* The vifs would leak, pointing at the freed phy */
+    WARN_ON(ds_tree_is_empty(&phy->vif_tree) == false);
     ds_tree_remove(&phy->drv->phy_tree, phy);
     FREE(phy->phy_name);
     FREE(phy);
@@ -3607,7 +3649,13 @@ osw_drv_phy_process_state(struct osw_drv_phy *phy)
     const bool removed = phy->cur_state.exists == true
                       && phy->new_state.exists == false;
 
-    if (removed == true) {
+    /* Not only a removed phy: a phy that never existed
+     * (created by a report for a phy that is already gone,
+     * eg. under a stale phy name) can hold vifs too. Settle
+     * and drop them before the phy is processed, as for the
+     * stas of a vif.
+     */
+    if (phy->new_state.exists == false) {
         if (osw_drv_phy_vifs_are_settled(phy) == false) {
             return;
         }
@@ -5038,6 +5086,7 @@ osw_drv_vif_state_report_free(struct osw_drv_vif_state *state)
             osw_radius_list_free(&state->u.ap.acct_list);
             FREE(state->u.ap.neigh_list.list);
             FREE(state->u.ap.neigh_ft_list.list);
+            FREE(state->u.ap.wps_cred_list.list);
             osw_passpoint_free_internal(&state->u.ap.passpoint);
             break;
         case OSW_VIF_AP_VLAN:

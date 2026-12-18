@@ -25,6 +25,10 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 */
 
 #include <stdio.h>
+#include <string.h>
+#include <stdlib.h>
+
+#include <ev.h>
 #include <getopt.h>
 
 #include "unity.h"
@@ -218,6 +222,141 @@ void test_execsh_fn_args(void)
             "Count is not 50.");
 }
 
+/*
+ * execsh_async line buffer tests: a line longer than the line buffer is
+ * delivered in chunks, a caller-provided buffer large enough delivers it whole
+ */
+#define ASYNC_LINE_LEN      1000
+#define ASYNC_LINE_SCRIPT   "head -c 1000 /dev/zero | tr '\\0' x; echo"
+
+struct async_lines
+{
+    execsh_async_t  al_esa;         /* Must be first: callbacks cast esa to async_lines */
+    char            al_buf[2048];
+    struct ev_loop *al_loop;
+    ev_timer        al_timeout;
+    int             al_lines;       /* Number of non-empty stdout callbacks */
+    int             al_max_len;     /* Longest stdout chunk received */
+    int             al_exit_status;
+};
+
+static void async_lines_exit_fn(execsh_async_t *esa, int exit_status)
+{
+    struct async_lines *al = (struct async_lines *)esa;
+
+    al->al_exit_status = exit_status;
+    ev_break(al->al_loop, EVBREAK_ALL);
+}
+
+static void async_lines_io_fn(execsh_async_t *esa, enum execsh_io io_type, const char *buf)
+{
+    struct async_lines *al = (struct async_lines *)esa;
+    int len = strlen(buf);
+
+    PR("%c len=%d", io_type == EXECSH_IO_STDOUT ? '>' : '|', len);
+
+    if (io_type != EXECSH_IO_STDOUT || len == 0) return;
+
+    al->al_lines++;
+    if (len > al->al_max_len) al->al_max_len = len;
+}
+
+static void async_lines_timeout_fn(struct ev_loop *loop, ev_timer *w, int revents)
+{
+    (void)w;
+    (void)revents;
+
+    ev_break(loop, EVBREAK_ALL);
+}
+
+static void async_lines_run(struct async_lines *al, bool custom_buf)
+{
+    pid_t pid;
+
+    memset(al, 0, sizeof(*al));
+    al->al_exit_status = -1;
+
+    /*
+     * Private loop: on EV_DEFAULT the ev_child watcher may close stdout
+     * before pending output is read
+     */
+    al->al_loop = ev_loop_new(EVFLAG_AUTO);
+    TEST_ASSERT_NOT_NULL_MESSAGE(al->al_loop, "Failed to create event loop.");
+
+    if (custom_buf)
+    {
+        execsh_async_init2(&al->al_esa, async_lines_exit_fn, al->al_buf, sizeof(al->al_buf), NULL, 0);
+    }
+    else
+    {
+        execsh_async_init(&al->al_esa, async_lines_exit_fn);
+    }
+    execsh_async_set(&al->al_esa, al->al_loop, async_lines_io_fn);
+
+    /* Guard against a hung child */
+    ev_timer_init(&al->al_timeout, async_lines_timeout_fn, 10.0, 0.0);
+    ev_timer_start(al->al_loop, &al->al_timeout);
+
+    pid = execsh_async_start(&al->al_esa, ASYNC_LINE_SCRIPT);
+    if (pid > 0) ev_run(al->al_loop, 0);
+
+    ev_timer_stop(al->al_loop, &al->al_timeout);
+    execsh_async_stop(&al->al_esa);
+    ev_loop_destroy(al->al_loop);
+
+    TEST_ASSERT_TRUE_MESSAGE(pid > 0, "Process failed to start.");
+}
+
+void test_execsh_async_default_iobuf(void)
+{
+    struct async_lines al;
+
+    async_lines_run(&al, false);
+
+    TEST_ASSERT_TRUE_MESSAGE(
+            al.al_exit_status == 0,
+            "Process exit status is not 0.");
+    TEST_ASSERT_TRUE_MESSAGE(
+            al.al_lines > 1,
+            "Line longer than the default buffer was not delivered in chunks.");
+    TEST_ASSERT_TRUE_MESSAGE(
+            al.al_max_len < ASYNC_LINE_LEN && al.al_max_len < EXECSH_PIPE_BUF,
+            "Chunk longer than the default buffer.");
+}
+
+void test_execsh_async_custom_iobuf(void)
+{
+    struct async_lines al;
+
+    async_lines_run(&al, true);
+
+    TEST_ASSERT_TRUE_MESSAGE(
+            al.al_exit_status == 0,
+            "Process exit status is not 0.");
+    TEST_ASSERT_TRUE_MESSAGE(
+            al.al_lines == 1,
+            "Line was not delivered in a single callback.");
+    TEST_ASSERT_TRUE_MESSAGE(
+            al.al_max_len == ASYNC_LINE_LEN,
+            "Line was not delivered whole.");
+}
+
+void test_execsh_async_iobuf_too_small(void)
+{
+    execsh_async_t esa;
+    char buf[1];
+
+    execsh_async_init2(&esa, NULL, buf, sizeof(buf), NULL, 0);
+    TEST_ASSERT_TRUE_MESSAGE(
+            esa.esa_stdout_iobuf == esa.esa_stdout_buf,
+            "1-byte stdout buffer was accepted.");
+
+    execsh_async_init2(&esa, NULL, NULL, 0, buf, 0);
+    TEST_ASSERT_TRUE_MESSAGE(
+            esa.esa_stderr_iobuf == esa.esa_stderr_buf,
+            "0-byte stderr buffer was accepted.");
+}
+
 void run_test_execsh(void)
 {
     RUN_TEST(test_execsh_fn_true);
@@ -227,6 +366,9 @@ void run_test_execsh(void)
     RUN_TEST(test_execsh_fn_long_output3);
     RUN_TEST(test_execsh_fn_long_input);
     RUN_TEST(test_execsh_fn_args);
+    RUN_TEST(test_execsh_async_default_iobuf);
+    RUN_TEST(test_execsh_async_custom_iobuf);
+    RUN_TEST(test_execsh_async_iobuf_too_small);
 
     fflush(stderr);
     fflush(stdout);

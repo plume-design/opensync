@@ -142,6 +142,9 @@ extern void     om_tag_free(om_tag_t *tag);
 extern bool     om_tag_add(om_tag_t *tag);
 extern bool     om_tag_remove(om_tag_t *tag);
 extern bool     om_tag_update(om_tag_t *tag, ds_tree_t *new_values);
+extern bool     om_tag_add_from_json(json_t *row);
+extern bool     om_tag_remove_from_json(json_t *row);
+extern bool     om_tag_update_from_json(json_t *row);
 extern bool     om_tag_add_from_schema(struct schema_Openflow_Tag *stag);
 extern bool     om_tag_remove_from_schema(struct schema_Openflow_Tag *stag);
 extern bool     om_tag_update_from_schema(struct schema_Openflow_Tag *stag);
@@ -229,6 +232,8 @@ om_tag_find(char *tag_name);
  * @brief registers standard callback for OpenFlow_Tag table monitor
  *
  * Use this if you don't need to do anything more fancy.
+ * Rows are handled as raw JSON. The monitor is registered on
+ * @p openflow_table so that ovsdb_table_fini() cancels it.
  */
 void om_standard_callback_openflow_tag(ovsdb_table_t *openflow_table);
 /**

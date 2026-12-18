@@ -27,6 +27,7 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 #include "osa_assert.h"
 #include "qosm_internal.h"
 #include "memutil.h"
+#include "ovsdb_sync.h"
 
 static void callback_Interface_Queue(
         ovsdb_update_monitor_t *mon,
@@ -34,7 +35,6 @@ static void callback_Interface_Queue(
         struct schema_Interface_Queue *new);
 
 static ovsdb_table_t table_Interface_Queue;
-static ovsdb_table_t table_Openflow_Tag;
 static reflink_fn_t qosm_interface_queue_reflink_fn;
 static void qosm_interface_queue_free_other_config(struct qosm_interface_queue *que);
 static bool qosm_interface_queue_set_oftag(const char *oftag, const char *value);
@@ -49,7 +49,6 @@ void qosm_interface_queue_init(void)
 {
     OVSDB_TABLE_INIT_NO_KEY(Interface_Queue);
     OVSDB_TABLE_MONITOR_F(Interface_Queue, C_VPACK("-", "_version", "mark"));
-    OVSDB_TABLE_INIT_NO_KEY(Openflow_Tag);
 }
 
 struct qosm_interface_queue *qosm_interface_queue_get(ovs_uuid_t *uuid)
@@ -263,30 +262,28 @@ bool qosm_interface_queue_set_oftag(
         const char *oftag,
         const char *value)
 {
-    struct schema_Openflow_Tag schema_oftag;
+    json_t *row;
     int rc;
 
     if (value == NULL)
     {
         /* Delete case */
-        rc = ovsdb_table_delete_where(
-                &table_Openflow_Tag,
-                ovsdb_tran_cond(OCLM_STR, "name", OFUNC_EQ, oftag));
+        rc = ovsdb_sync_delete_where(
+                SCHEMA_TABLE(Openflow_Tag),
+                ovsdb_tran_cond(OCLM_STR, SCHEMA_COLUMN(Openflow_Tag, name), OFUNC_EQ, oftag));
 
         return rc >= 0;
     }
 
     /* Upseert case */
-    MEMZERO(schema_oftag);
-    schema_oftag._partial_update = true;
-    schema_oftag.device_value_present = true;
-    SCHEMA_SET_STR(schema_oftag.name, oftag);
-    schema_oftag.device_value_len = 1;
-    STRSCPY(schema_oftag.device_value[0], value);
+    row = json_pack("{ s : s, s : o }",
+            SCHEMA_COLUMN(Openflow_Tag, name), oftag,
+            SCHEMA_COLUMN(Openflow_Tag, device_value),
+            ovsdb_tran_array_to_set(json_string(value), false));
 
-    return ovsdb_table_upsert_where(
-            &table_Openflow_Tag,
-            ovsdb_tran_cond(OCLM_STR, "name", OFUNC_EQ, oftag),
-            &schema_oftag,
-            true);
+    return ovsdb_sync_upsert_where(
+            SCHEMA_TABLE(Openflow_Tag),
+            ovsdb_tran_cond(OCLM_STR, SCHEMA_COLUMN(Openflow_Tag, name), OFUNC_EQ, oftag),
+            row,
+            NULL);
 }

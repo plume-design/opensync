@@ -97,6 +97,10 @@ struct execsh_async
     read_until_t            esa_stderr_ru;
     char                    esa_stdout_buf[EXECSH_PIPE_BUF];
     char                    esa_stderr_buf[EXECSH_PIPE_BUF];
+    char                   *esa_stdout_iobuf;    /* Line buffer for stdout, defaults to esa_stdout_buf */
+    size_t                  esa_stdout_iobufsz;
+    char                   *esa_stderr_iobuf;    /* Line buffer for stderr, defaults to esa_stderr_buf */
+    size_t                  esa_stderr_iobufsz;
     ev_io                   esa_stdin_ev;
     ev_io                   esa_stdout_ev;
     ev_io                   esa_stderr_ev;
@@ -108,6 +112,23 @@ struct execsh_async
  * Initialize a execsh async object.
  */
 void execsh_async_init(execsh_async_t *esa, execsh_async_fn_t *);
+
+/*
+ * Same as execsh_async_init(), but use caller-provided line buffers for
+ * reading the process stdout and stderr instead of the built-in
+ * EXECSH_PIPE_BUF sized ones.
+ *
+ * A line longer than its buffer is delivered to the I/O handler in chunks, so
+ * the buffer must be able to hold the longest expected line. NULL selects the
+ * built-in buffer. The buffers must remain valid while the process runs.
+ */
+void execsh_async_init2(
+        execsh_async_t *esa,
+        execsh_async_fn_t *fn,
+        char *stdout_buf,
+        size_t stdout_bufsz,
+        char *stderr_buf,
+        size_t stderr_bufsz);
 
 /*
  * Set various execsh async object parameters:

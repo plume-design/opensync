@@ -25,14 +25,14 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 */
 
 /*
- * WANO STA module
+ * BWM STA module
  *
  * STA Backup uplink feature.
  *
  * Handles WAN_Config type=sta policies. When conditions to establish
  * a STA uplink are met, it OVSDB-configures everything needed to
  * bring up a STA uplink on the device: Wifi OVSDB configuration,
- * and starting a STA pipeline (wano_sta_ppline) on the STA VIF or on
+ * and starting a STA pipeline (bwm_ppline) on the STA VIF or on
  * the MLD bond interface if this is an MLO device.
  *
  */
@@ -41,6 +41,7 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 #include <stdio.h>
 #include <stdlib.h>
 
+#include "const.h"
 #include "log.h"
 #include "memutil.h"
 #include "ovsdb_table.h"
@@ -48,35 +49,35 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 #include "schema.h"
 #include "ds_tree.h"
 #include "ev.h"
+#include "util.h"
 
-#include "wano.h"
-#include "wano_wan.h"
-#include "wano_sta_ppline.h"
+#include "bwm_ppline.h"
+#include "bwm_sta.h"
 
 #define MODULE_ID LOG_MODULE_ID_MISC
 
-#define WANO_STA_MAX_VIFS                          8
-#define WANO_STA_SCAN_TIMEOUT_DEFAULT              30
-#define WANO_STA_POST_ASSOC_RECOVERY_TIMEOUT       10
-#define WANO_STA_POST_ASSOC_RECOVERY_DELAY_PHASE_2 5
+#define BWM_STA_MAX_VIFS                          8
+#define BWM_STA_SCAN_TIMEOUT_DEFAULT              30
+#define BWM_STA_POST_ASSOC_RECOVERY_TIMEOUT       10
+#define BWM_STA_POST_ASSOC_RECOVERY_DELAY_PHASE_2 5
 
 /* =========================================================================
  * Per-STA VIF tracking (STA VIF and MLD bond interfaces)
  * ======================================================================= */
-struct wano_sta_vif
+struct bwm_sta_vif
 {
     char vs_ifname[C_IFNAME_LEN];
     char vs_radio[C_IFNAME_LEN];
-    wano_sta_ppline_t *vs_ppline; /* STA pipeline, non-NULL when running */
-    bool vs_configured;           /* credential_configs written on this VIF */
+    bwm_ppline_t *vs_ppline; /* STA pipeline, non-NULL when running */
+    bool vs_configured;      /* credential_configs written on this VIF */
     ds_tree_node_t vs_tnode;
 };
 
-static ds_tree_t g_wano_sta_vifs = DS_TREE_INIT(ds_str_cmp, struct wano_sta_vif, vs_tnode);
+static ds_tree_t g_bwm_sta_vifs = DS_TREE_INIT(ds_str_cmp, struct bwm_sta_vif, vs_tnode);
 
 /* A STA available on this device. With info on the corresponding radio,
  * VIF name, band and band priority. */
-struct wano_sta_entry
+struct bwm_sta_entry
 {
     char radio[C_IFNAME_LEN];
     char vif[C_IFNAME_LEN];
@@ -88,38 +89,38 @@ struct wano_sta_entry
  * STA uplink connection status, reported into WAN_Config other_status
  * key "last_status".
  * ======================================================================= */
-enum wano_sta_status
+enum bwm_sta_status
 {
-    WANO_STA_STATUS_UNKNOWN = 0,
-    WANO_STA_STATUS_ERR_GENERAL,           /* General error not covered by any other error */
-    WANO_STA_STATUS_ERR_WIFI,              /* General WiFi error */
-    WANO_STA_STATUS_ERR_SSID_NOT_FOUND,    /* SSID/network not found */
-    WANO_STA_STATUS_ERR_WRONG_KEY,         /* SSID found, but authentication failed */
-    WANO_STA_STATUS_CONNECTED_L2,          /* WiFi assoc success + 4-way handshake success */
-    WANO_STA_STATUS_L3_OK,                 /* We got DHCP addr/route */
-    WANO_STA_STATUS_CONNECTED_INTERNET_OK, /* "Internet probe" test pass */
+    BWM_STA_STATUS_UNKNOWN = 0,
+    BWM_STA_STATUS_ERR_GENERAL,           /* General error not covered by any other error */
+    BWM_STA_STATUS_ERR_WIFI,              /* General WiFi error */
+    BWM_STA_STATUS_ERR_SSID_NOT_FOUND,    /* SSID/network not found */
+    BWM_STA_STATUS_ERR_WRONG_KEY,         /* SSID found, but authentication failed */
+    BWM_STA_STATUS_CONNECTED_L2,          /* WiFi assoc success + 4-way handshake success */
+    BWM_STA_STATUS_L3_OK,                 /* We got DHCP addr/route */
+    BWM_STA_STATUS_CONNECTED_INTERNET_OK, /* "Internet probe" test pass */
 };
 
 /* WAN_Config other_status "last_status" string value mappings */
-static const char *wano_sta_status_str(enum wano_sta_status status)
+static const char *bwm_sta_status_str(enum bwm_sta_status status)
 {
     switch (status)
     {
-        case WANO_STA_STATUS_ERR_GENERAL:
+        case BWM_STA_STATUS_ERR_GENERAL:
             return "err_general";
-        case WANO_STA_STATUS_ERR_WIFI:
+        case BWM_STA_STATUS_ERR_WIFI:
             return "err_wifi";
-        case WANO_STA_STATUS_ERR_SSID_NOT_FOUND:
+        case BWM_STA_STATUS_ERR_SSID_NOT_FOUND:
             return "err_ssid_not_found";
-        case WANO_STA_STATUS_ERR_WRONG_KEY:
+        case BWM_STA_STATUS_ERR_WRONG_KEY:
             return "err_wrong_key";
-        case WANO_STA_STATUS_CONNECTED_L2:
+        case BWM_STA_STATUS_CONNECTED_L2:
             return "connected_l2";
-        case WANO_STA_STATUS_L3_OK:
+        case BWM_STA_STATUS_L3_OK:
             return "connected_l3_ok";
-        case WANO_STA_STATUS_CONNECTED_INTERNET_OK:
+        case BWM_STA_STATUS_CONNECTED_INTERNET_OK:
             return "connected_internet_ok";
-        case WANO_STA_STATUS_UNKNOWN:
+        case BWM_STA_STATUS_UNKNOWN:
             break;
     }
     return NULL;
@@ -128,7 +129,7 @@ static const char *wano_sta_status_str(enum wano_sta_status status)
 /* =========================================================================
  * STA WAN policies (from WAN_Config type=sta rows)
  * ======================================================================= */
-struct wano_sta_policy
+struct bwm_sta_policy
 {
     char sp_uuid[40];    /* WAN_Config row UUID this policy belongs to */
     int sp_wan_priority; /* WAN_Config.priority */
@@ -156,7 +157,7 @@ struct wano_sta_policy
 
     /* STAs available on this device, in the order this policy tries them:
      * default band priority order, with the last associated STA moved to the head. */
-    struct wano_sta_entry sp_sta_list[WANO_STA_MAX_VIFS];
+    struct bwm_sta_entry sp_sta_list[BWM_STA_MAX_VIFS];
     int sp_sta_list_len;
 
     /* If no pinned VIF, this index points to the currently enabled STA in sp_sta_list */
@@ -170,9 +171,9 @@ struct wano_sta_policy
     bool sp_currently_associated;
 
     /* Last connection status achieved by this policy */
-    enum wano_sta_status sp_last_status;
+    enum bwm_sta_status sp_last_status;
 
-    /* When sp_last_status is WANO_STA_STATUS_ERR_WIFI, this field may contain
+    /* When sp_last_status is BWM_STA_STATUS_ERR_WIFI, this field may contain
      * the detail WiFi failure reason, if it is available
      * (verbatim copied from Wifi_VIF_State::state).
      */
@@ -181,11 +182,11 @@ struct wano_sta_policy
     ds_tree_node_t sp_tnode;
 };
 
-static ds_tree_t g_sta_policies = DS_TREE_INIT(ds_str_cmp, struct wano_sta_policy, sp_tnode);
+static ds_tree_t g_sta_policies = DS_TREE_INIT(ds_str_cmp, struct bwm_sta_policy, sp_tnode);
 static bool g_sta_initialized = false;
 
 /* The policy queue: defines order in which the policies are to be tried. */
-static struct wano_sta_policy **g_sta_policy_queue = NULL;
+static struct bwm_sta_policy **g_sta_policy_queue = NULL;
 static int g_sta_policy_queue_len = 0;
 
 /* =========================================================================
@@ -196,11 +197,11 @@ static int g_sta_policy_queue_len = 0;
  * ======================================================================= */
 typedef enum
 {
-    WSTA_S_IDLE = 0,
-    WSTA_S_CRED_SET,
-} wsta_state_t;
+    BWM_STA_S_IDLE = 0,
+    BWM_STA_S_CRED_SET,
+} bwm_sta_state_t;
 
-static wsta_state_t g_sta_state = WSTA_S_IDLE;
+static bwm_sta_state_t g_sta_state = BWM_STA_S_IDLE;
 
 /* =========================================================================
  * OVSDB tables
@@ -216,12 +217,12 @@ static ovsdb_table_t table_Connectivity_Check;
 static ev_timer g_sta_apply_timer;
 static ev_timer g_sta_scan_timer;
 
-static wano_sta_ppline_event_cb_fn_t wano_sta_ppline_event_cb;
-static void wano_sta_apply_timer_fn(struct ev_loop *loop, ev_timer *w, int revent);
-static void wano_sta_scan_timer_fn(struct ev_loop *loop, ev_timer *w, int revent);
-static void wano_sta_on_scan_timeout_expire_or_failure(void);
-static void wano_sta_schedule_apply(void);
-static void wano_sta_schedule_apply_timeout(double timeout);
+static bwm_ppline_event_cb_fn_t bwm_sta_ppline_event_cb;
+static void bwm_sta_apply_timer_fn(struct ev_loop *loop, ev_timer *w, int revent);
+static void bwm_sta_scan_timer_fn(struct ev_loop *loop, ev_timer *w, int revent);
+static void bwm_sta_on_scan_timeout_expire_or_failure(void);
+static void bwm_sta_schedule_apply(void);
+static void bwm_sta_schedule_apply_timeout(double timeout);
 static void callback_Wifi_VIF_State(
         ovsdb_update_monitor_t *mon,
         struct schema_Wifi_VIF_State *old,
@@ -230,35 +231,35 @@ static void callback_Connectivity_Check(
         ovsdb_update_monitor_t *mon,
         struct schema_Connectivity_Check *old,
         struct schema_Connectivity_Check *new);
-static void wano_sta_apply_state_dispatch(void);
-static void wano_sta_apply(void);
-static void wano_sta_set_credentials_and_configure(void);
-static void wano_sta_clear_credentials_config(void);
-static void wano_sta_start_pipelines(void);
-static bool wano_sta_policy_should_attach(struct wano_sta_policy *sp);
-static void wano_sta_policy_warn_if_ssid_shadowed(struct wano_sta_policy *sp);
-static const char *wano_sta_selected_policy_get_ifname(void);
-static int wano_sta_attached_policy_count(void);
-static struct wano_sta_policy *wano_sta_attached_policy(void);
-static struct wano_sta_policy *wano_sta_policy_get(const char *policy_uuid);
-static struct wano_sta_policy *wano_sta_policy_get_or_add(const char *policy_uuid);
-static void wano_sta_policy_set(
-        struct wano_sta_policy *sp,
+static void bwm_sta_apply_state_dispatch(void);
+static void bwm_sta_apply(void);
+static void bwm_sta_set_credentials_and_configure(void);
+static void bwm_sta_clear_credentials_config(void);
+static void bwm_sta_start_pipelines(void);
+static bool bwm_sta_policy_should_attach(struct bwm_sta_policy *sp);
+static void bwm_sta_policy_warn_if_ssid_shadowed(struct bwm_sta_policy *sp);
+static const char *bwm_sta_selected_policy_get_ifname(void);
+static int bwm_sta_attached_policy_count(void);
+static struct bwm_sta_policy *bwm_sta_attached_policy(void);
+static struct bwm_sta_policy *bwm_sta_policy_get(const char *policy_uuid);
+static struct bwm_sta_policy *bwm_sta_policy_get_or_add(const char *policy_uuid);
+static void bwm_sta_policy_set(
+        struct bwm_sta_policy *sp,
         int wan_priority,
-        const struct wano_wan_config_sta *sta_cfg,
+        const struct bwm_sta_config *sta_cfg,
         bool *changed);
-static void wano_sta_policy_active_status_set(
-        struct wano_sta_policy *sp,
+static void bwm_sta_policy_active_status_set(
+        struct bwm_sta_policy *sp,
         const char *vif_name,
         const char *mld_if_name,
         const char *status);
-static void wano_sta_policy_last_status_set(struct wano_sta_policy *sp);
-static void wano_sta_policy_remove(struct wano_sta_policy *sp);
-static bool wano_sta_policy_attach(struct wano_sta_policy *sp);
-static void wano_sta_policy_detach(struct wano_sta_policy *sp);
+static void bwm_sta_policy_last_status_set(struct bwm_sta_policy *sp);
+static void bwm_sta_policy_remove(struct bwm_sta_policy *sp);
+static bool bwm_sta_policy_attach(struct bwm_sta_policy *sp);
+static void bwm_sta_policy_detach(struct bwm_sta_policy *sp);
 
 /* Check if a STA VIF is part of an MLO group. If so, return the MLD VIF name. */
-static bool wano_sta_vif_is_in_mlo(const char *ifname, char *mld_ifname, size_t mld_ifname_len)
+static bool bwm_sta_vif_is_in_mlo(const char *ifname, char *mld_ifname, size_t mld_ifname_len)
 {
     struct schema_Wifi_VIF_State vstate;
     MEMZERO(vstate);
@@ -280,7 +281,7 @@ static bool wano_sta_vif_is_in_mlo(const char *ifname, char *mld_ifname, size_t 
 }
 
 /* Default priorities for STAs based on freq_band */
-static int wano_sta_freq_band_priority(const char *band)
+static int bwm_sta_freq_band_priority(const char *band)
 {
     if (band == NULL || band[0] == '\0') return 5;
     if (strcmp(band, "5GL") == 0) return 0;
@@ -295,7 +296,7 @@ static int wano_sta_freq_band_priority(const char *band)
  * For a STA VIF identified by its interface name "radio", identify the "freq_band" string.
  * i.e. the band on which the STA VIF is operating on
  */
-static int wano_sta_lookup_freq_band(const char *radio, char *freq_band_buff, size_t freq_band_buff_len)
+static int bwm_sta_lookup_freq_band(const char *radio, char *freq_band_buff, size_t freq_band_buff_len)
 {
     struct schema_Wifi_Radio_Config rconf;
     MEMZERO(rconf);
@@ -332,24 +333,24 @@ static bool set_allow_sta_roam_channels(const char *radio, bool allow_sta_roam_c
                 &rconf)
         != 1)
     {
-        LOG(WARN, "wano_sta: %s: Failed to set allow_sta_roam_channels=%d", radio, allow_sta_roam_channels);
+        LOG(WARN, "bwm_sta: %s: Failed to set allow_sta_roam_channels=%d", radio, allow_sta_roam_channels);
         return false;
     }
     return true;
 }
 
 /* qsort comparator for ordering STAs based on band: order by band_prio ascending (0=highest priority). */
-static int wano_sta_entry_band_prio_cmp(const void *a, const void *b)
+static int bwm_sta_entry_band_prio_cmp(const void *a, const void *b)
 {
-    const struct wano_sta_entry *ea = a;
-    const struct wano_sta_entry *eb = b;
+    const struct bwm_sta_entry *ea = a;
+    const struct bwm_sta_entry *eb = b;
     return ea->band_prio - eb->band_prio;
 }
 
 /* Sort sp->sp_sta_list[] by freq_band priority (highest priority first). */
-static void wano_sta_policy_sort_sta_list_by_band(struct wano_sta_policy *sp)
+static void bwm_sta_policy_sort_sta_list_by_band(struct bwm_sta_policy *sp)
 {
-    struct wano_sta_entry *list = sp->sp_sta_list;
+    struct bwm_sta_entry *list = sp->sp_sta_list;
     int i;
 
     if (sp->sp_sta_list_len <= 1) return;
@@ -358,21 +359,21 @@ static void wano_sta_policy_sort_sta_list_by_band(struct wano_sta_policy *sp)
      * it to a priority. */
     for (i = 0; i < sp->sp_sta_list_len; i++)
     {
-        if (wano_sta_lookup_freq_band(list[i].radio, list[i].band, sizeof(list[i].band)) < 0)
+        if (bwm_sta_lookup_freq_band(list[i].radio, list[i].band, sizeof(list[i].band)) < 0)
         {
             LOG(WARN,
-                "wano_sta: %s (radio %s): freq_band missing — placing at rotation tail",
+                "bwm_sta: %s (radio %s): freq_band missing — placing at rotation tail",
                 list[i].vif,
                 list[i].radio);  // not really expected to happen, but ok
             list[i].band_prio = 5;
         }
         else
         {
-            list[i].band_prio = wano_sta_freq_band_priority(list[i].band);
+            list[i].band_prio = bwm_sta_freq_band_priority(list[i].band);
             if (list[i].band_prio == 5)
             {
                 LOG(WARN,
-                    "wano_sta: %s (radio %s): unrecognized freq_band '%s' — placing at rotation tail",
+                    "bwm_sta: %s (radio %s): unrecognized freq_band '%s' — placing at rotation tail",
                     list[i].vif,
                     list[i].radio,
                     list[i].band);
@@ -381,14 +382,14 @@ static void wano_sta_policy_sort_sta_list_by_band(struct wano_sta_policy *sp)
     }
 
     /* Sort by band priority */
-    qsort(list, sp->sp_sta_list_len, sizeof(list[0]), wano_sta_entry_band_prio_cmp);
+    qsort(list, sp->sp_sta_list_len, sizeof(list[0]), bwm_sta_entry_band_prio_cmp);
 
-    LOG(NOTICE, "wano_sta: %s: sorted STA list by freq_band priority:", sp->sp_uuid);
+    LOG(NOTICE, "bwm_sta: %s: sorted STA list by freq_band priority:", sp->sp_uuid);
 
     for (i = 0; i < sp->sp_sta_list_len; i++)
     {
         LOG(NOTICE,
-            "wano_sta:   [%d] vif=%s radio=%s band=%s",
+            "bwm_sta:   [%d] vif=%s radio=%s band=%s",
             i,
             list[i].vif,
             list[i].radio,
@@ -401,7 +402,7 @@ static void wano_sta_policy_sort_sta_list_by_band(struct wano_sta_policy *sp)
  * in default (band priority) order.
  * Format: "wifi0:bhaul-sta-24 wifi1:bhaul-sta-60 wifi2:bhaul-sta-50"
  * ======================================================================= */
-static void wano_sta_policy_sta_list_init(struct wano_sta_policy *sp)
+static void bwm_sta_policy_sta_list_init(struct bwm_sta_policy *sp)
 {
     sp->sp_sta_list_len = 0;
 
@@ -411,7 +412,7 @@ static void wano_sta_policy_sta_list_init(struct wano_sta_policy *sp)
     char *saveptr;
 
     token = strtok_r(buf, " ", &saveptr);
-    while (token != NULL && sp->sp_sta_list_len < WANO_STA_MAX_VIFS)
+    while (token != NULL && sp->sp_sta_list_len < BWM_STA_MAX_VIFS)
     {
         char *colon = strchr(token, ':');
         if (colon != NULL)
@@ -424,15 +425,15 @@ static void wano_sta_policy_sta_list_init(struct wano_sta_policy *sp)
         token = strtok_r(NULL, " ", &saveptr);
     }
 
-    LOG(INFO, "wano_sta: %s: Parsed %d STA entries from bootstrap config", sp->sp_uuid, sp->sp_sta_list_len);
+    LOG(INFO, "bwm_sta: %s: Parsed %d STA entries from bootstrap config", sp->sp_uuid, sp->sp_sta_list_len);
 #else
-    LOG(INFO, "wano_sta: %s: No STA list configured", sp->sp_uuid);
+    LOG(INFO, "bwm_sta: %s: No STA list configured", sp->sp_uuid);
 #endif
-    wano_sta_policy_sort_sta_list_by_band(sp);
+    bwm_sta_policy_sort_sta_list_by_band(sp);
 }
 
 /* Find `vif` in policy's STA list. Returns NULL if not found. */
-static const struct wano_sta_entry *wano_sta_policy_sta_find(const struct wano_sta_policy *sp, const char *vif)
+static const struct bwm_sta_entry *bwm_sta_policy_sta_find(const struct bwm_sta_policy *sp, const char *vif)
 {
     int i;
     for (i = 0; i < sp->sp_sta_list_len; i++)
@@ -444,7 +445,7 @@ static const struct wano_sta_entry *wano_sta_policy_sta_find(const struct wano_s
 
 /* Move the policy's current link to the head of its STA list, so the
  * last associated STA is tried first on the next attempt. */
-static void wano_sta_policy_sta_promote(struct wano_sta_policy *sp, const char *vif)
+static void bwm_sta_policy_sta_promote(struct bwm_sta_policy *sp, const char *vif)
 {
     const int idx = sp->sp_rotation_idx;
 
@@ -452,28 +453,28 @@ static void wano_sta_policy_sta_promote(struct wano_sta_policy *sp, const char *
     if (idx <= 0 || idx >= sp->sp_sta_list_len) return;
     if (strcmp(sp->sp_sta_list[idx].vif, vif) != 0) return; /* not the current link */
 
-    const struct wano_sta_entry entry = sp->sp_sta_list[idx];
+    const struct bwm_sta_entry entry = sp->sp_sta_list[idx];
     memmove(&sp->sp_sta_list[1], &sp->sp_sta_list[0], idx * sizeof(sp->sp_sta_list[0]));
     sp->sp_sta_list[0] = entry;
     sp->sp_rotation_idx = 0; /* still points at the current link */
 
-    LOG(NOTICE, "wano_sta: %s: %s moved to head of STA list", sp->sp_uuid, vif);
+    LOG(NOTICE, "bwm_sta: %s: %s moved to head of STA list", sp->sp_uuid, vif);
 }
 
 /*
  * CM backhaul CMU disabling knog and status checking.
  *
  * While at least one WAN_Config type==sta policy exists, CM must not
- * manage Connection_Manager_Uplink rows for STA VIFs -- wano_sta does.
+ * manage Connection_Manager_Uplink rows for STA VIFs -- bwm_sta does.
  * The request is made via Node_Config module==CM key==bh_cmu_disable and
  * CM acks via Node_State module==CM key==bh_cmu_disable_status once it
  * has fully disarmed its CMU management. Policies are
  * attached only after the ack.
  * ======================================================================= */
-#define WANO_STA_CM_NODE_MODULE  "CM"
-#define WANO_STA_CM_CFG_DISABLE  "bh_cmu_disable"
-#define WANO_STA_CM_STATE_STATUS "bh_cmu_disable_status"
-#define WANO_STA_CM_CONFIRM_SEC  15.0
+#define BWM_STA_CM_NODE_MODULE  "CM"
+#define BWM_STA_CM_CFG_DISABLE  "bh_cmu_disable"
+#define BWM_STA_CM_STATE_STATUS "bh_cmu_disable_status"
+#define BWM_STA_CM_CONFIRM_SEC  15.0
 
 static ovsdb_table_t table_Node_State;
 static ev_timer g_sta_cm_confirm_timer;
@@ -481,20 +482,20 @@ static int g_cm_bh_cmu_disable_req = -1;  /* last requested value, -1 = nothing 
 static bool g_cm_bh_cmu_disabled = false; /* last status acked by CM */
 
 /* Ack watchdog: fires when CM did not confirm the request in time. */
-static void wano_sta_cm_confirm_timer_fn(struct ev_loop *loop, ev_timer *w, int revent)
+static void bwm_sta_cm_confirm_timer_fn(struct ev_loop *loop, ev_timer *w, int revent)
 {
     if ((int)g_cm_bh_cmu_disabled == g_cm_bh_cmu_disable_req) return;
 
     LOG(WARN,
-        "wano_sta: CM did not ack %s=%s within %.0fs",
-        WANO_STA_CM_CFG_DISABLE,
+        "bwm_sta: CM did not ack %s=%s within %.0fs",
+        BWM_STA_CM_CFG_DISABLE,
         g_cm_bh_cmu_disable_req == 1 ? "true" : "false",
-        WANO_STA_CM_CONFIRM_SEC);
+        BWM_STA_CM_CONFIRM_SEC);
 }
 
 /* Request CM to disable/enable its backhaul CMU management. The request
  * is settled only once CM acks it via Node_State (callback below). */
-static void wano_sta_set_cm_bh_cmu_disable(bool disable)
+static void bwm_sta_set_cm_bh_cmu_disable(bool disable)
 {
     /* Settled only when this value is both requested and acked by CM. */
     if (g_cm_bh_cmu_disable_req == (int)disable && g_cm_bh_cmu_disabled == disable) return;
@@ -503,32 +504,32 @@ static void wano_sta_set_cm_bh_cmu_disable(bool disable)
     g_cm_bh_cmu_disable_req = disable;
 
     json_t *where = ovsdb_where_multi(
-            ovsdb_where_simple(SCHEMA_COLUMN(Node_Config, module), WANO_STA_CM_NODE_MODULE),
-            ovsdb_where_simple(SCHEMA_COLUMN(Node_Config, key), WANO_STA_CM_CFG_DISABLE),
+            ovsdb_where_simple(SCHEMA_COLUMN(Node_Config, module), BWM_STA_CM_NODE_MODULE),
+            ovsdb_where_simple(SCHEMA_COLUMN(Node_Config, key), BWM_STA_CM_CFG_DISABLE),
             NULL);
     json_t *row = json_pack(
             "{s:s, s:s, s:s}",
             SCHEMA_COLUMN(Node_Config, module),
-            WANO_STA_CM_NODE_MODULE,
+            BWM_STA_CM_NODE_MODULE,
             SCHEMA_COLUMN(Node_Config, key),
-            WANO_STA_CM_CFG_DISABLE,
+            BWM_STA_CM_CFG_DISABLE,
             SCHEMA_COLUMN(Node_Config, value),
             disable ? "true" : "false");
     if (!ovsdb_sync_upsert_where(SCHEMA_TABLE(Node_Config), where, row, NULL))
     {
-        LOG(ERR, "wano_sta: Failed to upsert Node_Config %s=%s", WANO_STA_CM_CFG_DISABLE, disable ? "true" : "false");
+        LOG(ERR, "bwm_sta: Failed to upsert Node_Config %s=%s", BWM_STA_CM_CFG_DISABLE, disable ? "true" : "false");
         g_cm_bh_cmu_disable_req = -1; /* retry on the next request */
         return;
     }
 
-    LOG(NOTICE, "wano_sta: Requested CM %s=%s", WANO_STA_CM_CFG_DISABLE, disable ? "true" : "false");
+    LOG(NOTICE, "bwm_sta: Requested CM %s=%s", BWM_STA_CM_CFG_DISABLE, disable ? "true" : "false");
 
     if (g_cm_bh_cmu_disabled != disable)
     {
         if (req_changed || ev_is_active(&g_sta_cm_confirm_timer) == false)
         {
             ev_timer_stop(EV_DEFAULT, &g_sta_cm_confirm_timer);
-            ev_timer_set(&g_sta_cm_confirm_timer, WANO_STA_CM_CONFIRM_SEC, 0.0);
+            ev_timer_set(&g_sta_cm_confirm_timer, BWM_STA_CM_CONFIRM_SEC, 0.0);
             ev_timer_start(EV_DEFAULT, &g_sta_cm_confirm_timer);
         }
     }
@@ -547,27 +548,27 @@ static void callback_Node_State(
     const struct schema_Node_State *row = (mon->mon_type == OVSDB_UPDATE_DEL) ? old : new;
 
     if (row == NULL) return;
-    if (strcmp(row->module, WANO_STA_CM_NODE_MODULE) != 0) return;
-    if (strcmp(row->key, WANO_STA_CM_STATE_STATUS) != 0) return;
+    if (strcmp(row->module, BWM_STA_CM_NODE_MODULE) != 0) return;
+    if (strcmp(row->key, BWM_STA_CM_STATE_STATUS) != 0) return;
 
     const bool disabled = (mon->mon_type != OVSDB_UPDATE_DEL) && (strcmp(row->value, "true") == 0);
     if (g_cm_bh_cmu_disabled == disabled) return;
     g_cm_bh_cmu_disabled = disabled;
 
-    LOG(NOTICE, "wano_sta: CM acked %s: %s", WANO_STA_CM_STATE_STATUS, disabled ? "true" : "false");
+    LOG(NOTICE, "bwm_sta: CM acked %s: %s", BWM_STA_CM_STATE_STATUS, disabled ? "true" : "false");
 
     if (g_cm_bh_cmu_disable_req == (int)disabled) ev_timer_stop(EV_DEFAULT, &g_sta_cm_confirm_timer);
 
     /* A policy attach may be pending on this ack. */
-    wano_sta_schedule_apply();
+    bwm_sta_schedule_apply();
 }
 
 /* Current Node_Config bh_cmu_disable request value (missing row == false). */
-static bool wano_sta_cm_bh_cmu_config_get(void)
+static bool bwm_sta_cm_bh_cmu_config_get(void)
 {
     json_t *where = ovsdb_where_multi(
-            ovsdb_where_simple(SCHEMA_COLUMN(Node_Config, module), WANO_STA_CM_NODE_MODULE),
-            ovsdb_where_simple(SCHEMA_COLUMN(Node_Config, key), WANO_STA_CM_CFG_DISABLE),
+            ovsdb_where_simple(SCHEMA_COLUMN(Node_Config, module), BWM_STA_CM_NODE_MODULE),
+            ovsdb_where_simple(SCHEMA_COLUMN(Node_Config, key), BWM_STA_CM_CFG_DISABLE),
             NULL);
     json_t *rows = ovsdb_sync_select_where(SCHEMA_TABLE(Node_Config), where);
     const char *value = json_string_value(json_object_get(json_array_get(rows, 0), SCHEMA_COLUMN(Node_Config, value)));
@@ -576,11 +577,11 @@ static bool wano_sta_cm_bh_cmu_config_get(void)
     return disable;
 }
 
-static void wano_sta_cm_bh_cmu_init(void)
+static void bwm_sta_cm_bh_cmu_init(void)
 {
     OVSDB_TABLE_INIT_NO_KEY(Node_State);
     OVSDB_TABLE_MONITOR_F(Node_State, C_VPACK("+", "module", "key", "value"));
-    ev_timer_init(&g_sta_cm_confirm_timer, wano_sta_cm_confirm_timer_fn, 0.0, 0.0);
+    ev_timer_init(&g_sta_cm_confirm_timer, bwm_sta_cm_confirm_timer_fn, 0.0, 0.0);
 
     /* Make sure at init bh_cmu_disable is exactly as we want it
      * even in case there would be a stale disable left behind by a previous run. */
@@ -588,15 +589,15 @@ static void wano_sta_cm_bh_cmu_init(void)
     const bool want_disable = (rows != NULL) && (json_array_size(rows) > 0);
     json_decref(rows);
 
-    if (want_disable || wano_sta_cm_bh_cmu_config_get())
+    if (want_disable || bwm_sta_cm_bh_cmu_config_get())
     {
-        wano_sta_set_cm_bh_cmu_disable(want_disable);
+        bwm_sta_set_cm_bh_cmu_disable(want_disable);
     }
 }
 
-static int wano_sta_attached_policy_count(void)
+static int bwm_sta_attached_policy_count(void)
 {
-    struct wano_sta_policy *sp;
+    struct bwm_sta_policy *sp;
     int count = 0;
 
     ds_tree_foreach (&g_sta_policies, sp)
@@ -608,9 +609,9 @@ static int wano_sta_attached_policy_count(void)
 
 /* Returns the currently attached policy, or NULL if none. At most one policy
  * is attached at a time under the current single-selection model. */
-static struct wano_sta_policy *wano_sta_attached_policy(void)
+static struct bwm_sta_policy *bwm_sta_attached_policy(void)
 {
-    struct wano_sta_policy *sp;
+    struct bwm_sta_policy *sp;
 
     ds_tree_foreach (&g_sta_policies, sp)
     {
@@ -621,9 +622,9 @@ static struct wano_sta_policy *wano_sta_attached_policy(void)
 
 /* Number of configured test_connection policies. The controller must ensure
  * at most one such policy exists at a time. */
-static int wano_sta_test_connection_policy_count(void)
+static int bwm_sta_test_connection_policy_count(void)
 {
-    struct wano_sta_policy *sp;
+    struct bwm_sta_policy *sp;
     int count = 0;
 
     ds_tree_foreach (&g_sta_policies, sp)
@@ -634,30 +635,30 @@ static int wano_sta_test_connection_policy_count(void)
 }
 
 // This is a remnant of the old multi-selection model, don't roll your eyes too hard
-static int wano_sta_wanted_policy_count(void)
+static int bwm_sta_wanted_policy_count(void)
 {
-    struct wano_sta_policy *sp;
+    struct bwm_sta_policy *sp;
     int count = 0;
 
     ds_tree_foreach (&g_sta_policies, sp)
     {
-        if (wano_sta_policy_should_attach(sp)) count++;
+        if (bwm_sta_policy_should_attach(sp)) count++;
     }
     return count;
 }
 
-static int wano_sta_scan_timeout_get(void)
+static int bwm_sta_scan_timeout_get(void)
 {
-    struct wano_sta_policy *sp = wano_sta_attached_policy();
+    struct bwm_sta_policy *sp = bwm_sta_attached_policy();
 
-    if (sp == NULL || sp->sp_scan_timeout <= 0) return WANO_STA_SCAN_TIMEOUT_DEFAULT;
+    if (sp == NULL || sp->sp_scan_timeout <= 0) return BWM_STA_SCAN_TIMEOUT_DEFAULT;
     return sp->sp_scan_timeout;
 }
 
 /* Clears sp_failed on every policy and resets rotation index on all of them. */
-static int wano_sta_reset_failed_all(void)
+static int bwm_sta_reset_failed_all(void)
 {
-    struct wano_sta_policy *sp;
+    struct bwm_sta_policy *sp;
     int n = 0;
 
     ds_tree_foreach (&g_sta_policies, sp)
@@ -675,20 +676,20 @@ static int wano_sta_reset_failed_all(void)
 
 /* Returns true if at least one policy is currently eligible to attach
  * (passes should_attach, which already filters out sp_failed). */
-static bool wano_sta_any_eligible(void)
+static bool bwm_sta_any_eligible(void)
 {
-    struct wano_sta_policy *sp;
+    struct bwm_sta_policy *sp;
 
     ds_tree_foreach (&g_sta_policies, sp)
     {
-        if (wano_sta_policy_should_attach(sp)) return true;
+        if (bwm_sta_policy_should_attach(sp)) return true;
     }
     return false;
 }
 
 /* A policy is eligible when it has not been marked failed in the current cascade cycle and
  * its Connectivity_Check is NOK or if it has no Connectivity_Check configured. */
-static bool wano_sta_policy_is_eligible(struct wano_sta_policy *sp)
+static bool bwm_sta_policy_is_eligible(struct bwm_sta_policy *sp)
 {
     struct schema_Connectivity_Check cc_row;
 
@@ -710,43 +711,43 @@ static bool wano_sta_policy_is_eligible(struct wano_sta_policy *sp)
 }
 
 /* Does policy a outrank policy b */
-static bool wano_sta_policy_outranks(const struct wano_sta_policy *a, const struct wano_sta_policy *b)
+static bool bwm_sta_policy_outranks(const struct bwm_sta_policy *a, const struct bwm_sta_policy *b)
 {
     if (a->sp_wan_priority != b->sp_wan_priority) return a->sp_wan_priority > b->sp_wan_priority;
     return strcmp(a->sp_uuid, b->sp_uuid) < 0; /* If equal priorities, compare by uuid only for determinism of choice */
 }
 
 /* Policy queue order: a test connection always first, otherwise by priority. */
-static bool wano_sta_policy_queue_outranks(const struct wano_sta_policy *a, const struct wano_sta_policy *b)
+static bool bwm_sta_policy_queue_outranks(const struct bwm_sta_policy *a, const struct bwm_sta_policy *b)
 {
     if (a->sp_test_connection != b->sp_test_connection) return a->sp_test_connection;
-    return wano_sta_policy_outranks(a, b);
+    return bwm_sta_policy_outranks(a, b);
 }
 
 /* qsort comparator for ordering the policy queue. */
-static int wano_sta_policy_queue_cmp(const void *a, const void *b)
+static int bwm_sta_policy_queue_cmp(const void *a, const void *b)
 {
-    const struct wano_sta_policy *pa = *(struct wano_sta_policy *const *)a;
-    const struct wano_sta_policy *pb = *(struct wano_sta_policy *const *)b;
+    const struct bwm_sta_policy *pa = *(struct bwm_sta_policy *const *)a;
+    const struct bwm_sta_policy *pb = *(struct bwm_sta_policy *const *)b;
 
-    if (wano_sta_policy_queue_outranks(pa, pb)) return -1;
-    if (wano_sta_policy_queue_outranks(pb, pa)) return 1;
+    if (bwm_sta_policy_queue_outranks(pa, pb)) return -1;
+    if (bwm_sta_policy_queue_outranks(pb, pa)) return 1;
     return 0;
 }
 
 /* Sort the policy queue by default initial order (any test connection first, then by priority) */
-static void wano_sta_policy_queue_sort(void)
+static void bwm_sta_policy_queue_sort(void)
 {
     int i;
 
-    qsort(g_sta_policy_queue, g_sta_policy_queue_len, sizeof(g_sta_policy_queue[0]), wano_sta_policy_queue_cmp);
+    qsort(g_sta_policy_queue, g_sta_policy_queue_len, sizeof(g_sta_policy_queue[0]), bwm_sta_policy_queue_cmp);
 
-    LOG(NOTICE, "wano_sta: sorted policy queue:");
+    LOG(NOTICE, "bwm_sta: sorted policy queue:");
 
     for (i = 0; i < g_sta_policy_queue_len; i++)
     {
         LOG(NOTICE,
-            "wano_sta:   [%d] %s priority=%d ssid=%s%s",
+            "bwm_sta:   [%d] %s priority=%d ssid=%s%s",
             i,
             g_sta_policy_queue[i]->sp_uuid,
             g_sta_policy_queue[i]->sp_wan_priority,
@@ -756,11 +757,11 @@ static void wano_sta_policy_queue_sort(void)
 }
 
 /* Insert `sp` by priority without re-sorting the rest. A test connection goes to the head. */
-static void wano_sta_policy_queue_insert(struct wano_sta_policy *sp)
+static void bwm_sta_policy_queue_insert(struct bwm_sta_policy *sp)
 {
     int idx = g_sta_policy_queue_len;
 
-    while (idx > 0 && !wano_sta_policy_queue_outranks(g_sta_policy_queue[idx - 1], sp))
+    while (idx > 0 && !bwm_sta_policy_queue_outranks(g_sta_policy_queue[idx - 1], sp))
         idx--;
 
     g_sta_policy_queue = REALLOC(g_sta_policy_queue, (g_sta_policy_queue_len + 1) * sizeof(g_sta_policy_queue[0]));
@@ -770,11 +771,11 @@ static void wano_sta_policy_queue_insert(struct wano_sta_policy *sp)
     g_sta_policy_queue[idx] = sp;
     g_sta_policy_queue_len++;
 
-    LOG(NOTICE, "wano_sta: %s: inserted at [%d] of policy queue (priority=%d)", sp->sp_uuid, idx, sp->sp_wan_priority);
+    LOG(NOTICE, "bwm_sta: %s: inserted at [%d] of policy queue (priority=%d)", sp->sp_uuid, idx, sp->sp_wan_priority);
 }
 
 /* Index of `sp` in the policy queue, -1 if not found. */
-static int wano_sta_policy_queue_find(const struct wano_sta_policy *sp)
+static int bwm_sta_policy_queue_find(const struct bwm_sta_policy *sp)
 {
     int i;
     for (i = 0; i < g_sta_policy_queue_len; i++)
@@ -784,9 +785,9 @@ static int wano_sta_policy_queue_find(const struct wano_sta_policy *sp)
     return -1;
 }
 
-static void wano_sta_policy_queue_remove(const struct wano_sta_policy *sp)
+static void bwm_sta_policy_queue_remove(const struct bwm_sta_policy *sp)
 {
-    const int idx = wano_sta_policy_queue_find(sp);
+    const int idx = bwm_sta_policy_queue_find(sp);
     if (idx < 0) return;
 
     memmove(&g_sta_policy_queue[idx],
@@ -797,9 +798,9 @@ static void wano_sta_policy_queue_remove(const struct wano_sta_policy *sp)
 
 /* Move `sp` to the head of the policy queue, so it is tried first on the next failover.
  * Any test connection in the queue will stay at the head. */
-static void wano_sta_policy_queue_promote(struct wano_sta_policy *sp)
+static void bwm_sta_policy_queue_promote(struct bwm_sta_policy *sp)
 {
-    const int idx = wano_sta_policy_queue_find(sp);
+    const int idx = bwm_sta_policy_queue_find(sp);
     int head = 0;
 
     while (head < idx && g_sta_policy_queue[head]->sp_test_connection)
@@ -809,18 +810,18 @@ static void wano_sta_policy_queue_promote(struct wano_sta_policy *sp)
     memmove(&g_sta_policy_queue[head + 1], &g_sta_policy_queue[head], (idx - head) * sizeof(g_sta_policy_queue[0]));
     g_sta_policy_queue[head] = sp;
 
-    LOG(NOTICE, "wano_sta: %s: moved to [%d] of policy queue", sp->sp_uuid, head);
+    LOG(NOTICE, "bwm_sta: %s: moved to [%d] of policy queue", sp->sp_uuid, head);
 }
 
 /* Selects the next/current policy: the first eligible one in the policy queue. */
-static struct wano_sta_policy *wano_sta_selected_policy(void)
+static struct bwm_sta_policy *bwm_sta_selected_policy(void)
 {
     int i;
 
     for (i = 0; i < g_sta_policy_queue_len; i++)
     {
         /* Not eligible: currently marked as failed or has Connectivity_Check=ok */
-        if (wano_sta_policy_is_eligible(g_sta_policy_queue[i])) return g_sta_policy_queue[i];
+        if (bwm_sta_policy_is_eligible(g_sta_policy_queue[i])) return g_sta_policy_queue[i];
     }
     return NULL;
 }
@@ -828,16 +829,16 @@ static struct wano_sta_policy *wano_sta_selected_policy(void)
 /* Determines if the given policy should be attached right now.
  * Will be true if this is the next/current highest-priority eligible policy.
  */
-static bool wano_sta_policy_should_attach(struct wano_sta_policy *sp)
+static bool bwm_sta_policy_should_attach(struct bwm_sta_policy *sp)
 {
-    return sp == wano_sta_selected_policy();
+    return sp == bwm_sta_selected_policy();
 }
 
 /* WARN if this policy's SSID is shadowed by an outranking, non-failed sibling policy */
-static void wano_sta_policy_warn_if_ssid_shadowed(struct wano_sta_policy *sp)
+static void bwm_sta_policy_warn_if_ssid_shadowed(struct bwm_sta_policy *sp)
 {
-    struct wano_sta_policy *it;
-    struct wano_sta_policy *owner = NULL;
+    struct bwm_sta_policy *it;
+    struct bwm_sta_policy *owner = NULL;
 
     if (sp->sp_ssid[0] == '\0') return;
 
@@ -848,7 +849,7 @@ static void wano_sta_policy_warn_if_ssid_shadowed(struct wano_sta_policy *sp)
         if (it->sp_ssid[0] == '\0') continue;
         if (strcmp(it->sp_ssid, sp->sp_ssid) != 0) continue;
 
-        if (owner == NULL || wano_sta_policy_outranks(it, owner))
+        if (owner == NULL || bwm_sta_policy_outranks(it, owner))
         {
             owner = it;
         }
@@ -857,7 +858,7 @@ static void wano_sta_policy_warn_if_ssid_shadowed(struct wano_sta_policy *sp)
     if (owner == NULL || owner == sp) return;
 
     LOG(WARN,
-        "wano_sta: Policy %s duplicate SSID '%s' blocked; owner policy is %s",
+        "bwm_sta: Policy %s duplicate SSID '%s' blocked; owner policy is %s",
         sp->sp_uuid,
         sp->sp_ssid,
         owner->sp_uuid);
@@ -867,38 +868,38 @@ static void wano_sta_policy_warn_if_ssid_shadowed(struct wano_sta_policy *sp)
  *  - selected policy = the one with highest priority among policies that should be attached
     - returns NULL if no policy should be attached or if selected policy does not have specific if_name defined
  */
-static const char *wano_sta_selected_policy_get_ifname(void)
+static const char *bwm_sta_selected_policy_get_ifname(void)
 {
-    struct wano_sta_policy *sp;
-    struct wano_sta_policy *sel = NULL;
+    struct bwm_sta_policy *sp;
+    struct bwm_sta_policy *sel = NULL;
 
     ds_tree_foreach (&g_sta_policies, sp)
     {
-        if (!wano_sta_policy_should_attach(sp)) continue;
+        if (!bwm_sta_policy_should_attach(sp)) continue;
         if (sp->sp_ifname[0] == '\0') continue;
 
-        if (sel == NULL || wano_sta_policy_outranks(sp, sel)) sel = sp;
+        if (sel == NULL || bwm_sta_policy_outranks(sp, sel)) sel = sp;
     }
 
     return (sel != NULL) ? sel->sp_ifname : NULL;
 }
 
 /* Every policy's STA list holds all STAs available on this device. */
-static bool wano_sta_is_managed_vif(const char *if_name)
+static bool bwm_sta_is_managed_vif(const char *if_name)
 {
-    struct wano_sta_policy *sp;
+    struct bwm_sta_policy *sp;
 
     ds_tree_foreach (&g_sta_policies, sp)
     {
-        if (wano_sta_policy_sta_find(sp, if_name) != NULL) return true;
+        if (bwm_sta_policy_sta_find(sp, if_name) != NULL) return true;
     }
     return false;
 }
 
 /* Find the radio hosting `vif`. Returns NULL if `vif` is not in policy's STA list. */
-static const char *wano_sta_radio_for_vif(const struct wano_sta_policy *sp, const char *vif)
+static const char *bwm_sta_radio_for_vif(const struct bwm_sta_policy *sp, const char *vif)
 {
-    const struct wano_sta_entry *entry = wano_sta_policy_sta_find(sp, vif);
+    const struct bwm_sta_entry *entry = bwm_sta_policy_sta_find(sp, vif);
     return (entry != NULL) ? entry->radio : NULL;
 }
 
@@ -909,7 +910,7 @@ static const char *wano_sta_radio_for_vif(const struct wano_sta_policy *sp, cons
  * Returns NULL if no STAs available on this device.
  *
  */
-static const char *wano_sta_policy_current_link(const struct wano_sta_policy *sp)
+static const char *bwm_sta_policy_current_link(const struct bwm_sta_policy *sp)
 {
     if (sp->sp_ifname[0] != '\0')
     {
@@ -926,29 +927,29 @@ static const char *wano_sta_policy_current_link(const struct wano_sta_policy *sp
     return sp->sp_sta_list[sp->sp_rotation_idx].vif;
 }
 
-/* Determine the selected WANO policy and from that the current selected STA VIF */
-static const char *wano_sta_compute_selected_sta(void)
+/* Determine the selected STA policy and from that the current selected STA VIF */
+static const char *bwm_sta_compute_selected_sta(void)
 {
-    const char *selected_ifname = wano_sta_selected_policy_get_ifname();
+    const char *selected_ifname = bwm_sta_selected_policy_get_ifname();
     if (selected_ifname != NULL && selected_ifname[0] != '\0') return selected_ifname;
 
-    struct wano_sta_policy *sp;
-    struct wano_sta_policy *sel = NULL;
+    struct bwm_sta_policy *sp;
+    struct bwm_sta_policy *sel = NULL;
     ds_tree_foreach (&g_sta_policies, sp)
     {
-        if (!wano_sta_policy_should_attach(sp)) continue;
+        if (!bwm_sta_policy_should_attach(sp)) continue;
         if (sp->sp_ifname[0] != '\0') continue;
-        if (sel == NULL || wano_sta_policy_outranks(sp, sel)) sel = sp;
+        if (sel == NULL || bwm_sta_policy_outranks(sp, sel)) sel = sp;
     }
-    return (sel != NULL && sel->sp_sta_list_len > 1) ? wano_sta_policy_current_link(sel) : NULL;
+    return (sel != NULL && sel->sp_sta_list_len > 1) ? bwm_sta_policy_current_link(sel) : NULL;
 }
 
-/* Determine the currently selected WANO policy. From that determine the
+/* Determine the currently selected STA policy. From that determine the
  * currently selected STA VIF. Then disable all other STA VIFs, except this one. */
-static void wano_sta_disable_unselected_stas(void)
+static void bwm_sta_disable_unselected_stas(void)
 {
-    const struct wano_sta_policy *sel = wano_sta_selected_policy();
-    const char *selected_sta = wano_sta_compute_selected_sta();
+    const struct bwm_sta_policy *sel = bwm_sta_selected_policy();
+    const char *selected_sta = bwm_sta_compute_selected_sta();
     int ii;
 
     if (sel == NULL || selected_sta == NULL) return;
@@ -958,7 +959,7 @@ static void wano_sta_disable_unselected_stas(void)
         const char *vif = sel->sp_sta_list[ii].vif;
         if (strcmp(vif, selected_sta) == 0) continue;
 
-        LOG(NOTICE, "wano_sta: Disabling non-selected STA VIF %s (selected_sta=%s)", vif, selected_sta);
+        LOG(NOTICE, "bwm_sta: Disabling non-selected STA VIF %s (selected_sta=%s)", vif, selected_sta);
         ovsdb_sync_delete_where(
                 SCHEMA_TABLE(Wifi_VIF_Config),
                 ovsdb_where_simple(SCHEMA_COLUMN(Wifi_VIF_Config, if_name), vif));
@@ -968,7 +969,7 @@ static void wano_sta_disable_unselected_stas(void)
 /* =========================================================================
  * Phase 2: upsert Wifi_Credential_Config
  * ======================================================================= */
-static bool wano_sta_upsert_credential_config(struct wano_sta_policy *sp)
+static bool bwm_sta_upsert_credential_config(struct bwm_sta_policy *sp)
 {
     struct schema_Wifi_Credential_Config cconf;
     json_t *row;
@@ -994,7 +995,7 @@ static bool wano_sta_upsert_credential_config(struct wano_sta_policy *sp)
     row = schema_Wifi_Credential_Config_to_json(&cconf, NULL);
     if (row == NULL)
     {
-        LOG(ERR, "wano_sta: Failed to serialize Wifi_Credential_Config");
+        LOG(ERR, "bwm_sta: Failed to serialize Wifi_Credential_Config");
         return false;
     }
 
@@ -1005,13 +1006,13 @@ static bool wano_sta_upsert_credential_config(struct wano_sta_policy *sp)
                 row,
                 &sp->sp_cred_uuid))
     {
-        LOG(ERR, "wano_sta: %s: Failed to upsert Wifi_Credential_Config ssid=%s", sp->sp_uuid, sp->sp_ssid);
+        LOG(ERR, "bwm_sta: %s: Failed to upsert Wifi_Credential_Config ssid=%s", sp->sp_uuid, sp->sp_ssid);
         return false;
     }
 
     sp->sp_cred_valid = true;
     LOG(INFO,
-        "wano_sta: %s: Upserted Wifi_Credential_Config ssid=%s uuid=%s",
+        "bwm_sta: %s: Upserted Wifi_Credential_Config ssid=%s uuid=%s",
         sp->sp_uuid,
         sp->sp_ssid,
         sp->sp_cred_uuid.uuid);
@@ -1019,7 +1020,7 @@ static bool wano_sta_upsert_credential_config(struct wano_sta_policy *sp)
 }
 
 /* Configure STA VIF Wifi_VIF_Config attached to Wifi_Radio_Config and link it with Wifi_Credential_Config */
-static bool wano_sta_configure_vif_cred(struct wano_sta_policy *sp, const char *ifname, const char *radio)
+static bool bwm_sta_configure_vif_cred(struct bwm_sta_policy *sp, const char *ifname, const char *radio)
 {
     struct schema_Wifi_VIF_Config vconf;
     json_t *row;
@@ -1051,7 +1052,7 @@ static bool wano_sta_configure_vif_cred(struct wano_sta_policy *sp, const char *
                 parent_where,
                 SCHEMA_COLUMN(Wifi_Radio_Config, vif_configs)))
     {
-        LOG(ERR, "wano_sta: %s: Failed to insert VIF with radio %s", ifname, radio);
+        LOG(ERR, "bwm_sta: %s: Failed to insert VIF with radio %s", ifname, radio);
         return false;
     }
 
@@ -1064,92 +1065,89 @@ static bool wano_sta_configure_vif_cred(struct wano_sta_policy *sp, const char *
                 sp->sp_cred_uuid.uuid)
         <= 0)
     {
-        LOG(ERR, "wano_sta: %s: Failed to insert credential_configs uuid", ifname);
+        LOG(ERR, "bwm_sta: %s: Failed to insert credential_configs uuid", ifname);
         return false;
     }
 
-    LOG(NOTICE, "wano_sta: %s: Configured mode=sta credential uuid=%s", ifname, sp->sp_cred_uuid.uuid);
+    LOG(NOTICE, "bwm_sta: %s: Configured mode=sta credential uuid=%s", ifname, sp->sp_cred_uuid.uuid);
     return true;
 }
 
 /* =========================================================================
  * Dynamic pipeline management
  * ======================================================================= */
-static bool wano_sta_start_pipeline(struct wano_sta_vif *vif)
+static bool bwm_sta_start_pipeline(struct bwm_sta_vif *vif)
 {
     if (vif->vs_ppline != NULL) return true;
 
-    vif->vs_ppline = wano_sta_ppline_new(vif->vs_ifname, "vif");
+    vif->vs_ppline = bwm_ppline_new(vif->vs_ifname, "vif");
     if (vif->vs_ppline == NULL)
     {
-        LOG(ERR, "wano_sta: %s: Error creating STA pipeline", vif->vs_ifname);
+        LOG(ERR, "bwm_sta: %s: Error creating STA pipeline", vif->vs_ifname);
         return false;
     }
 
-    wano_sta_ppline_event_cb_init(vif->vs_ppline, wano_sta_ppline_event_cb);
+    bwm_ppline_event_cb_init(vif->vs_ppline, bwm_sta_ppline_event_cb);
 
-    struct wano_sta_policy *sp = wano_sta_attached_policy();
+    struct bwm_sta_policy *sp = bwm_sta_attached_policy();
 
     /* Set the controller-provisioned Wifi_Inet_Config role for the STA uplink, if any. */
     if (sp != NULL && sp->sp_inet_role_str[0] != '\0')
     {
-        wano_sta_ppline_set_inet_role(vif->vs_ppline, sp->sp_inet_role_str);
+        bwm_ppline_set_inet_role(vif->vs_ppline, sp->sp_inet_role_str);
     }
 
     /* Test connection: bring the uplink up and report its status, but never switch to it. */
     if (sp != NULL && sp->sp_test_connection)
     {
-        wano_sta_ppline_set_test_connection(vif->vs_ppline, true);
+        bwm_ppline_set_test_connection(vif->vs_ppline, true);
     }
 
-    if (!wano_sta_ppline_start(vif->vs_ppline))
+    if (!bwm_ppline_start(vif->vs_ppline))
     {
-        LOG(ERR, "wano_sta: %s: Error starting STA pipeline", vif->vs_ifname);
-        wano_sta_ppline_del(vif->vs_ppline);
+        LOG(ERR, "bwm_sta: %s: Error starting STA pipeline", vif->vs_ifname);
+        bwm_ppline_del(vif->vs_ppline);
         vif->vs_ppline = NULL;
         return false;
     }
 
-    LOG(NOTICE, "wano_sta: %s: Started STA pipeline", vif->vs_ifname);
+    LOG(NOTICE, "bwm_sta: %s: Started STA pipeline", vif->vs_ifname);
     return true;
 }
 
-static void wano_sta_stop_pipeline(struct wano_sta_vif *vif)
+static void bwm_sta_stop_pipeline(struct bwm_sta_vif *vif)
 {
     if (vif->vs_ppline == NULL) return;
 
     /* Stops the pipeline (reverting inet config and removing the CMU row) and frees it */
-    wano_sta_ppline_del(vif->vs_ppline);
+    bwm_ppline_del(vif->vs_ppline);
     vif->vs_ppline = NULL;
 
-    LOG(NOTICE, "wano_sta: %s: Stopped STA pipeline", vif->vs_ifname);
+    LOG(NOTICE, "bwm_sta: %s: Stopped STA pipeline", vif->vs_ifname);
 }
 
 /* STA pipeline event reporting callback: log the event and update the
  * attached policy's last_status from the reported state. */
-static void wano_sta_ppline_event_cb(
-        wano_sta_ppline_t *ppline,
-        enum wano_sta_ppline_event event,
-        struct wano_sta_ppline_status status)
+static void bwm_sta_ppline_event_cb(bwm_ppline_t *ppline, enum bwm_ppline_event event, struct bwm_ppline_status status)
 {
     LOG(NOTICE,
-        "wano_sta: %s: STA pipeline event %s (has_L2=%d, has_L3=%d, conn_check_ok=%d)",
-        wano_sta_ppline_if_name_get(ppline),
-        wano_sta_ppline_event_str(event),
+        "bwm_sta: %s: STA pipeline event %s (has_L2=%d, has_L3=%d, conn_check_ok=%d)",
+        bwm_ppline_if_name_get(ppline),
+        bwm_ppline_event_str(event),
         status.has_L2,
         status.has_L3,
         status.conn_check_ok);
 
-    struct wano_sta_policy *sp = wano_sta_attached_policy();
-    enum wano_sta_status new_status;
+    struct bwm_sta_policy *sp = bwm_sta_attached_policy();
+    enum bwm_sta_status new_status;
 
     if (status.has_L3)
     {
-        new_status = status.conn_check_ok ? WANO_STA_STATUS_CONNECTED_INTERNET_OK : WANO_STA_STATUS_L3_OK;
+        new_status = status.conn_check_ok ? BWM_STA_STATUS_CONNECTED_INTERNET_OK : BWM_STA_STATUS_L3_OK;
     }
     else if (status.has_L2)
     {
-        new_status = WANO_STA_STATUS_CONNECTED_L2;
+        new_status = BWM_STA_STATUS_CONNECTED_L2;
     }
     else
     {
@@ -1159,26 +1157,26 @@ static void wano_sta_ppline_event_cb(
     if (sp != NULL && sp->sp_last_status != new_status)
     {
         sp->sp_last_status = new_status;
-        wano_sta_policy_last_status_set(sp);
+        bwm_sta_policy_last_status_set(sp);
     }
 }
 
 /* =========================================================================
  * Start pipelines — iterate tracked VIFs, start on MLD interface or STA interface, as appropriate
  * ======================================================================= */
-static void wano_sta_start_pipelines(void)
+static void bwm_sta_start_pipelines(void)
 {
-    struct wano_sta_vif *vif;
+    struct bwm_sta_vif *vif;
     ds_tree_iter_t iter;
-    const struct wano_sta_policy *sp = wano_sta_attached_policy();
+    const struct bwm_sta_policy *sp = bwm_sta_attached_policy();
 
     if (sp == NULL || !sp->sp_currently_associated)
     {
-        LOG(INFO, "wano_sta: No associated STA yet, deferring pipeline start");
+        LOG(INFO, "bwm_sta: No associated STA yet, deferring pipeline start");
         return;
     }
 
-    for (vif = ds_tree_ifirst(&iter, &g_wano_sta_vifs); vif != NULL; vif = ds_tree_inext(&iter))
+    for (vif = ds_tree_ifirst(&iter, &g_bwm_sta_vifs); vif != NULL; vif = ds_tree_inext(&iter))
     {
         if (!vif->vs_configured) continue; /* skip entry; it has vs_configured=false */
 
@@ -1186,38 +1184,38 @@ static void wano_sta_start_pipelines(void)
         MEMZERO(mld_ifname);
 
         // mld_ifname will be set if this VIF is part of MLO
-        if (wano_sta_vif_is_in_mlo(vif->vs_ifname, mld_ifname, sizeof(mld_ifname))) /* MLO case */
+        if (bwm_sta_vif_is_in_mlo(vif->vs_ifname, mld_ifname, sizeof(mld_ifname))) /* MLO case */
         {
             /* Remove standalone pipeline on VIF STA if it exists */
             if (vif->vs_ppline != NULL)
             {
-                LOG(INFO, "wano_sta: %s: MLO detected (%s), dropping standalone pipeline", vif->vs_ifname, mld_ifname);
-                wano_sta_stop_pipeline(vif);
+                LOG(INFO, "bwm_sta: %s: MLO detected (%s), dropping standalone pipeline", vif->vs_ifname, mld_ifname);
+                bwm_sta_stop_pipeline(vif);
             }
 
             /* Find or create the MLD entry */
-            struct wano_sta_vif *mld_vif = ds_tree_find(&g_wano_sta_vifs, mld_ifname);
+            struct bwm_sta_vif *mld_vif = ds_tree_find(&g_bwm_sta_vifs, mld_ifname);
             if (mld_vif == NULL)
             {
                 mld_vif = CALLOC(1, sizeof(*mld_vif));
                 STRSCPY(mld_vif->vs_ifname, mld_ifname);
                 STRSCPY(mld_vif->vs_radio, vif->vs_radio);
-                ds_tree_insert(&g_wano_sta_vifs, mld_vif, mld_vif->vs_ifname);
+                ds_tree_insert(&g_bwm_sta_vifs, mld_vif, mld_vif->vs_ifname);
             }
 
             /* Start the actual pipeline on the MLD interface, not the individual STA VIF */
-            wano_sta_start_pipeline(mld_vif);
+            bwm_sta_start_pipeline(mld_vif);
         }
         else /* Non-MLO case */
         {
             /* Non-MLO: pipeline on STA VIF directly. */
-            wano_sta_start_pipeline(vif);
+            bwm_sta_start_pipeline(vif);
         }
     }
 }
 
 /* Delete this policy's Wifi_Credential_Config row (if any). */
-static void wano_sta_delete_credential_config(struct wano_sta_policy *sp)
+static void bwm_sta_delete_credential_config(struct bwm_sta_policy *sp)
 {
     if (!sp->sp_cred_valid) return;
 
@@ -1225,34 +1223,31 @@ static void wano_sta_delete_credential_config(struct wano_sta_policy *sp)
     sp->sp_cred_valid = false;
 }
 
-/* Attach this WANO STA policy */
-static bool wano_sta_policy_attach(struct wano_sta_policy *sp)
+/* Attach this BWM STA policy */
+static bool bwm_sta_policy_attach(struct bwm_sta_policy *sp)
 {
     if (sp->sp_attached) return true;
 
     /* Safety net to make sure we never touch STA VIF if somehow CM still manages backhaul CMU. */
     if (!g_cm_bh_cmu_disabled)
     {
-        LOG(ERR,
-            "wano_sta: %s: CM has not acked %s -- refusing to attach policy",
-            sp->sp_uuid,
-            WANO_STA_CM_CFG_DISABLE);
+        LOG(ERR, "bwm_sta: %s: CM has not acked %s -- refusing to attach policy", sp->sp_uuid, BWM_STA_CM_CFG_DISABLE);
         return false;
     }
 
     /* Upsert Wifi_Credential_Config */
-    if (!wano_sta_upsert_credential_config(sp))  // credentials for this policy
+    if (!bwm_sta_upsert_credential_config(sp))  // credentials for this policy
         return false;
 
     /* For this policy, get the current link (VIF) name we want to try */
-    const char *targetVIFname = wano_sta_policy_current_link(sp);
+    const char *targetVIFname = bwm_sta_policy_current_link(sp);
 
     /* Find the radio hosting the target VIF */
-    const char *radio = (targetVIFname != NULL) ? wano_sta_radio_for_vif(sp, targetVIFname) : NULL;
+    const char *radio = (targetVIFname != NULL) ? bwm_sta_radio_for_vif(sp, targetVIFname) : NULL;
     if (radio == NULL)
     {
-        LOG(WARN, "wano_sta: %s: radio not found for the selected STA VIF for the selected policy", sp->sp_uuid);
-        wano_sta_delete_credential_config(sp);
+        LOG(WARN, "bwm_sta: %s: radio not found for the selected STA VIF for the selected policy", sp->sp_uuid);
+        bwm_sta_delete_credential_config(sp);
         return false;
     }
 
@@ -1264,44 +1259,44 @@ static bool wano_sta_policy_attach(struct wano_sta_policy *sp)
      */
     if (!set_allow_sta_roam_channels(radio, true))
     {
-        wano_sta_delete_credential_config(sp);
+        bwm_sta_delete_credential_config(sp);
         return false;
     }
 
     /* Configure STA VIF Wifi_VIF_Config row attached to Wifi_Radio_Config and link it with Wifi_Credential_Config */
-    if (!wano_sta_configure_vif_cred(sp, targetVIFname, radio))
+    if (!bwm_sta_configure_vif_cred(sp, targetVIFname, radio))
     {
         /* Revert: don't leave allow_sta_roam_channels set if we're not actually attaching. */
         set_allow_sta_roam_channels(radio, false);
-        wano_sta_delete_credential_config(sp);
+        bwm_sta_delete_credential_config(sp);
         return false;
     }
 
     /* Track this STA VIF */
-    struct wano_sta_vif *vif = ds_tree_find(&g_wano_sta_vifs, targetVIFname);
+    struct bwm_sta_vif *vif = ds_tree_find(&g_bwm_sta_vifs, targetVIFname);
     if (vif == NULL)
     {
         vif = CALLOC(1, sizeof(*vif));
         STRSCPY(vif->vs_ifname, targetVIFname);
         STRSCPY(vif->vs_radio, radio);
-        ds_tree_insert(&g_wano_sta_vifs, vif, vif->vs_ifname);
+        ds_tree_insert(&g_bwm_sta_vifs, vif, vif->vs_ifname);
     }
     vif->vs_configured = true;
 
-    LOG(NOTICE, "wano_sta: %s: Policy with SSID '%s' attached, STA VIF = %s", sp->sp_uuid, sp->sp_ssid, targetVIFname);
+    LOG(NOTICE, "bwm_sta: %s: Policy with SSID '%s' attached, STA VIF = %s", sp->sp_uuid, sp->sp_ssid, targetVIFname);
 
     sp->sp_attached = true;
     return true;
 }
 
-static void wano_sta_policy_detach(struct wano_sta_policy *sp)
+static void bwm_sta_policy_detach(struct bwm_sta_policy *sp)
 {
     const char *ifname;
 
     if (!sp->sp_attached && !sp->sp_cred_valid) return;
 
     /* Get the current effective STA link for this policy: */
-    ifname = wano_sta_policy_current_link(sp);
+    ifname = bwm_sta_policy_current_link(sp);
 
     /* Remove credential configuration for this STA link: */
     if (sp->sp_cred_valid)
@@ -1315,7 +1310,7 @@ static void wano_sta_policy_detach(struct wano_sta_policy *sp)
                         OTR_DELETE,
                         sp->sp_cred_uuid.uuid)
                 <= 0)
-                LOG(WARN, "wano_sta: %s: Failed to remove credential uuid=%s", ifname, sp->sp_cred_uuid.uuid);
+                LOG(WARN, "bwm_sta: %s: Failed to remove credential uuid=%s", ifname, sp->sp_cred_uuid.uuid);
         }
 
         ovsdb_sync_delete_where(SCHEMA_TABLE(Wifi_Credential_Config), ovsdb_where_uuid("_uuid", sp->sp_cred_uuid.uuid));
@@ -1325,40 +1320,40 @@ static void wano_sta_policy_detach(struct wano_sta_policy *sp)
     if (ifname != NULL)
     {
         /* Delete Wifi_VIF_Config row for this STA link: */
-        struct wano_sta_vif *vif;
+        struct bwm_sta_vif *vif;
 
         if (!ovsdb_sync_delete_where(
                     SCHEMA_TABLE(Wifi_VIF_Config),
                     ovsdb_where_simple(SCHEMA_COLUMN(Wifi_VIF_Config, if_name), ifname)))
-            LOG(WARN, "wano_sta: %s: Failed to delete Wifi_VIF_Config", ifname);
+            LOG(WARN, "bwm_sta: %s: Failed to delete Wifi_VIF_Config", ifname);
         else
-            LOG(INFO, "wano_sta: %s: Deleted Wifi_VIF_Config", ifname);
+            LOG(INFO, "bwm_sta: %s: Deleted Wifi_VIF_Config", ifname);
 
         /* Untrack this STA VIF and make sure any STA pipeline is stopped */
-        vif = ds_tree_find(&g_wano_sta_vifs, ifname);
+        vif = ds_tree_find(&g_bwm_sta_vifs, ifname);
         if (vif != NULL)
         {
-            wano_sta_stop_pipeline(vif);
-            ds_tree_remove(&g_wano_sta_vifs, vif);
+            bwm_sta_stop_pipeline(vif);
+            ds_tree_remove(&g_bwm_sta_vifs, vif);
             FREE(vif);
         }
     }
 
     if (ifname != NULL)
     {
-        const char *radio = wano_sta_radio_for_vif(sp, ifname);
+        const char *radio = bwm_sta_radio_for_vif(sp, ifname);
         if (radio != NULL) set_allow_sta_roam_channels(radio, false);
     }
 
     /* Clear the STA uplink status in OVSDB (policy no longer active/attached). */
-    wano_sta_policy_active_status_set(sp, NULL, NULL, NULL);
+    bwm_sta_policy_active_status_set(sp, NULL, NULL, NULL);
 
     /* Reset STA association state: */
     sp->sp_any_associated = false;
     sp->sp_currently_associated = false;
 
     LOG(NOTICE,
-        "wano_sta: %s: Policy with SSID '%s' detached, STA VIF = %s",
+        "bwm_sta: %s: Policy with SSID '%s' detached, STA VIF = %s",
         sp->sp_uuid,
         sp->sp_ssid,
         ifname != NULL ? ifname : "(none)");
@@ -1371,46 +1366,46 @@ static void wano_sta_policy_detach(struct wano_sta_policy *sp)
  * Returns true if on the other hand there is a policy that
  * should be attached but currently it is not.
  */
-static bool wano_sta_detach_stale_policies(void)
+static bool bwm_sta_detach_stale_policies(void)
 {
-    struct wano_sta_policy *sp;
+    struct bwm_sta_policy *sp;
     bool pending_attach = false;
 
     ds_tree_foreach (&g_sta_policies, sp)
     {
-        const bool want_attach = wano_sta_policy_should_attach(sp);
+        const bool want_attach = bwm_sta_policy_should_attach(sp);
 
         if (want_attach && !sp->sp_attached)
             pending_attach = true;
         else if (!want_attach && sp->sp_attached)
-            wano_sta_policy_detach(sp);
+            bwm_sta_policy_detach(sp);
     }
 
     return pending_attach;
 }
 
-static void wano_sta_clear_credentials_config(void)
+static void bwm_sta_clear_credentials_config(void)
 {
-    LOG(INFO, "wano_sta: Clearing Wifi_Credential_Config");
+    LOG(INFO, "bwm_sta: Clearing Wifi_Credential_Config");
     ovsdb_sync_delete_where(SCHEMA_TABLE(Wifi_Credential_Config), NULL);
 }
 
 /* =========================================================================
  * Phase 2 entry: upsert credentials, configure VIFs, start scan timer
  * ======================================================================= */
-static void wano_sta_set_credentials_and_configure(void)
+static void bwm_sta_set_credentials_and_configure(void)
 {
-    struct wano_sta_policy *sp;
+    struct bwm_sta_policy *sp;
     int scan_timeout;
 
     /* Reset all credentials before applying WAN STA credentials. */
-    wano_sta_clear_credentials_config();
+    bwm_sta_clear_credentials_config();
 
     /* Iterate through configured WAN STA policies,
      * find the one that should be attached, and attach it. */
     ds_tree_foreach (&g_sta_policies, sp)
     {
-        if (!wano_sta_policy_should_attach(sp))
+        if (!bwm_sta_policy_should_attach(sp))
         {
             continue;
         }
@@ -1419,71 +1414,71 @@ static void wano_sta_set_credentials_and_configure(void)
             continue;
         }
 
-        if (!wano_sta_policy_attach(sp))
+        if (!bwm_sta_policy_attach(sp))
         {
-            LOG(WARN, "wano_sta: %s: failed attaching policy", sp->sp_uuid);
+            LOG(WARN, "bwm_sta: %s: failed attaching policy", sp->sp_uuid);
         }
     }
 
-    g_sta_state = WSTA_S_CRED_SET;
+    g_sta_state = BWM_STA_S_CRED_SET;
 
     /* Re(start) scan window timer. Scan window is max time we give for the STA to associate */
-    scan_timeout = wano_sta_scan_timeout_get();
+    scan_timeout = bwm_sta_scan_timeout_get();
     ev_timer_stop(EV_DEFAULT, &g_sta_scan_timer);
     ev_timer_set(&g_sta_scan_timer, (double)scan_timeout, 0.0);
     ev_timer_start(EV_DEFAULT, &g_sta_scan_timer);
 
-    LOG(INFO, "wano_sta: Scan window started (%ds)", scan_timeout);
+    LOG(INFO, "bwm_sta: Scan window started (%ds)", scan_timeout);
 }
 
 /* =========================================================================
  * Apply — state machine dispatch
  * ======================================================================= */
-static void wano_sta_apply_state_dispatch(void)
+static void bwm_sta_apply_state_dispatch(void)
 {
-    if (wano_sta_wanted_policy_count() <= 0) return;
+    if (bwm_sta_wanted_policy_count() <= 0) return;
 
-    const struct wano_sta_policy *sel = wano_sta_selected_policy();
+    const struct bwm_sta_policy *sel = bwm_sta_selected_policy();
     if (sel == NULL || sel->sp_sta_list_len == 0)
     {
-        LOG(WARN, "wano_sta: No STA interfaces configured in bootstrap");
+        LOG(WARN, "bwm_sta: No STA interfaces configured in bootstrap");
         return;
     }
 
     switch (g_sta_state)
     {
-        case WSTA_S_IDLE:
+        case BWM_STA_S_IDLE:
             /* Leave a single selected STA VIF enabled and configure its credentials.
              * Any enabled AP VIFs on the same radio are left up, the STA scans all
              * channels (scan_cur_freq=0)  */
 
-            LOG(INFO, "wano_sta: apply: WSTA_S_IDLE: Configuring credentials and enabling selected STA VIF");
-            wano_sta_disable_unselected_stas();
-            wano_sta_set_credentials_and_configure();
+            LOG(INFO, "bwm_sta: apply: BWM_STA_S_IDLE: Configuring credentials and enabling selected STA VIF");
+            bwm_sta_disable_unselected_stas();
+            bwm_sta_set_credentials_and_configure();
             break;
 
-        case WSTA_S_CRED_SET: {
+        case BWM_STA_S_CRED_SET: {
             LOG(INFO,
-                "wano_sta: apply: WSTA_S_CRED_SET: Credentials already set, attaching new policies / starting "
+                "bwm_sta: apply: BWM_STA_S_CRED_SET: Credentials already set, attaching new policies / starting "
                 "pipelines");
 
             /* Attach any newly added policies -- the scan window already started for the first policy. */
-            struct wano_sta_policy *sp;
+            struct bwm_sta_policy *sp;
             ds_tree_foreach (&g_sta_policies, sp)  // TODO: Consider removing, remnant of the past
             {
                 if (sp->sp_attached) continue;
-                if (!wano_sta_policy_should_attach(sp)) continue;
-                if (!wano_sta_policy_attach(sp))
-                    LOG(WARN, "wano_sta: %s: failed attaching new policy in CRED_SET state", sp->sp_uuid);
+                if (!bwm_sta_policy_should_attach(sp)) continue;
+                if (!bwm_sta_policy_attach(sp))
+                    LOG(WARN, "bwm_sta: %s: failed attaching new policy in CRED_SET state", sp->sp_uuid);
             }
 
-            /* Start WANO pipelines */
-            wano_sta_start_pipelines();
+            /* Start STA pipelines */
+            bwm_sta_start_pipelines();
             break;
         }
 
         default:
-            LOG(WARN, "wano_sta: apply: Unknown state: %d", g_sta_state);
+            LOG(WARN, "bwm_sta: apply: Unknown state: %d", g_sta_state);
             break;
     }
 }
@@ -1491,9 +1486,9 @@ static void wano_sta_apply_state_dispatch(void)
 /* =========================================================================
  * Teardown
  * ======================================================================= */
-static void wano_sta_teardown(void)
+static void bwm_sta_teardown(void)
 {
-    struct wano_sta_vif *vif;
+    struct bwm_sta_vif *vif;
     ds_tree_iter_t iter;
 
     /* Stop scan window timer */
@@ -1501,30 +1496,30 @@ static void wano_sta_teardown(void)
 
     /* Stop pipelines (this reverts the STA uplink interface inet dhcp config,
      * removes any CMU row and the policy routing rules). Untrack STA VIFs */
-    for (vif = ds_tree_ifirst(&iter, &g_wano_sta_vifs); vif != NULL; vif = ds_tree_inext(&iter))
+    for (vif = ds_tree_ifirst(&iter, &g_bwm_sta_vifs); vif != NULL; vif = ds_tree_inext(&iter))
     {
-        wano_sta_stop_pipeline(vif);
+        bwm_sta_stop_pipeline(vif);
 
         ds_tree_iremove(&iter);
         FREE(vif);
     }
 
     /* Delete all mode==sta Wifi_VIF_Config rows
-     * By now, detaching WANO policies have cleaned up their respective Wifi_VIF_Config rows,
+     * By now, detaching STA policies have cleaned up their respective Wifi_VIF_Config rows,
      * but do a general cleanup at this point anyway. This is GW and usually AP mode,
      * so we don't want any leftover STA VIFs.
      */
-    LOG(INFO, "wano_sta: teardown: Deleting all mode=sta Wifi_VIF_Config rows");
+    LOG(INFO, "bwm_sta: teardown: Deleting all mode=sta Wifi_VIF_Config rows");
     ovsdb_sync_delete_where(
             SCHEMA_TABLE(Wifi_VIF_Config),
             ovsdb_where_simple(SCHEMA_COLUMN(Wifi_VIF_Config, mode), "sta"));
 
     /* Clear all credential configurations as well. */
-    wano_sta_clear_credentials_config();
+    bwm_sta_clear_credentials_config();
 
     /* Reset per-policy cascade, rotation and association state */
     {
-        struct wano_sta_policy *sp;
+        struct bwm_sta_policy *sp;
         ds_tree_foreach (&g_sta_policies, sp)
         {
             sp->sp_failed = false;
@@ -1535,31 +1530,31 @@ static void wano_sta_teardown(void)
         }
     }
 
-    g_sta_state = WSTA_S_IDLE;
-    LOG(NOTICE, "wano_sta: Teardown complete");
+    g_sta_state = BWM_STA_S_IDLE;
+    LOG(NOTICE, "bwm_sta: Teardown complete");
 }
 
 /*
  * Scan window timer callback -- fires when the STA did not associate (or a
  * previously-associated link did not recover) within the scan window.
  */
-static void wano_sta_scan_timer_fn(struct ev_loop *loop, ev_timer *w, int revent)
+static void bwm_sta_scan_timer_fn(struct ev_loop *loop, ev_timer *w, int revent)
 {
     (void)loop;
     (void)w;
     (void)revent;
 
-    LOG(INFO, "wano_sta: Scan window expired");
+    LOG(INFO, "bwm_sta: Scan window expired");
 
-    struct wano_sta_policy *attached_policy = wano_sta_attached_policy();
-    if (attached_policy != NULL && attached_policy->sp_last_status == WANO_STA_STATUS_UNKNOWN)
+    struct bwm_sta_policy *attached_policy = bwm_sta_attached_policy();
+    if (attached_policy != NULL && attached_policy->sp_last_status == BWM_STA_STATUS_UNKNOWN)
     {
-        attached_policy->sp_last_status = WANO_STA_STATUS_ERR_WIFI;
+        attached_policy->sp_last_status = BWM_STA_STATUS_ERR_WIFI;
         attached_policy->sp_last_wifi_err[0] = '\0';
-        wano_sta_policy_last_status_set(attached_policy);
+        bwm_sta_policy_last_status_set(attached_policy);
     }
 
-    wano_sta_on_scan_timeout_expire_or_failure();
+    bwm_sta_on_scan_timeout_expire_or_failure();
 }
 
 /*
@@ -1569,7 +1564,7 @@ static void wano_sta_scan_timer_fn(struct ev_loop *loop, ev_timer *w, int revent
  * Drives sequential rotation to the next STA candidate and the multi-policy
  * cascade.
  */
-static void wano_sta_on_scan_timeout_expire_or_failure(void)
+static void bwm_sta_on_scan_timeout_expire_or_failure(void)
 {
     /* Two cases
      *   (a) Initial scan window expired (or WiFi failure) without ever associating.
@@ -1583,7 +1578,7 @@ static void wano_sta_on_scan_timeout_expire_or_failure(void)
      *      cascade run.
      * (b): retry the same link once more after a full deconfigure; if that
      *      fails too, it is handled as (a). */
-    struct wano_sta_policy *sp = wano_sta_attached_policy();
+    struct bwm_sta_policy *sp = bwm_sta_attached_policy();
     if (sp == NULL) return;
 
     const bool initial_scan_failed = !sp->sp_any_associated;
@@ -1599,15 +1594,15 @@ static void wano_sta_on_scan_timeout_expire_or_failure(void)
     if (post_assoc_recovery)
     {
         LOG(NOTICE,
-            "wano_sta: %s (ssid=%s): post-association disassoc unrecovered within scan window on %s -- "
+            "bwm_sta: %s (ssid=%s): post-association disassoc unrecovered within scan window on %s -- "
             "deconfiguring and retrying in %ds",
             sp->sp_uuid,
             sp->sp_ssid,
-            wano_sta_policy_current_link(sp) ?: "(none)",
-            WANO_STA_POST_ASSOC_RECOVERY_DELAY_PHASE_2);
+            bwm_sta_policy_current_link(sp) ?: "(none)",
+            BWM_STA_POST_ASSOC_RECOVERY_DELAY_PHASE_2);
 
-        wano_sta_policy_detach(sp);
-        apply_delay = WANO_STA_POST_ASSOC_RECOVERY_DELAY_PHASE_2;
+        bwm_sta_policy_detach(sp);
+        apply_delay = BWM_STA_POST_ASSOC_RECOVERY_DELAY_PHASE_2;
     }
     /* We never associated (with a known error or timeout): a WiFi connect error.
      *
@@ -1620,7 +1615,7 @@ static void wano_sta_on_scan_timeout_expire_or_failure(void)
         const char *next_link = sp->sp_sta_list[sp->sp_rotation_idx + 1].vif;
 
         LOG(NOTICE,
-            "wano_sta: %s (ssid=%s): No association on %s (%s), rotating to %s",
+            "bwm_sta: %s (ssid=%s): No association on %s (%s), rotating to %s",
             sp->sp_uuid,
             sp->sp_ssid,
             cur_link,
@@ -1629,14 +1624,14 @@ static void wano_sta_on_scan_timeout_expire_or_failure(void)
 
         /* We will detach this policy first as detaching means we disable/deconfigure
          * the previously configured underlying STA VIF */
-        wano_sta_policy_detach(sp);
+        bwm_sta_policy_detach(sp);
 
         /* Advance rotation index to the next STA VIF candidate. */
         sp->sp_rotation_idx++;
 
         /* Disable all but the currently selected STA VIF as determined
          * by the just advanced rotation index */
-        wano_sta_disable_unselected_stas();
+        bwm_sta_disable_unselected_stas();
     }
     else
     {
@@ -1649,7 +1644,7 @@ static void wano_sta_on_scan_timeout_expire_or_failure(void)
         sp->sp_rotation_exhausted = true;
 
         LOG(NOTICE,
-            "wano_sta: %s (ssid=%s): no association on any link (priority=%d, ifname=%s) -- marking failed, "
+            "bwm_sta: %s (ssid=%s): no association on any link (priority=%d, ifname=%s) -- marking failed, "
             "cascading",
             sp->sp_uuid,
             sp->sp_ssid,
@@ -1657,28 +1652,26 @@ static void wano_sta_on_scan_timeout_expire_or_failure(void)
             sp->sp_ifname[0] ? sp->sp_ifname : "(any)");
 
         sp->sp_failed = true;
-        wano_sta_policy_detach(sp);
+        bwm_sta_policy_detach(sp);
         sp->sp_rotation_idx = 0;
         sp->sp_rotation_exhausted = false;
 
         /* If no eligible policy remains, reset all sp_failed flags so the
          * cascade loops back to the highest priority. */
-        if (!wano_sta_any_eligible())
+        if (!bwm_sta_any_eligible())
         {
-            const int n = wano_sta_reset_failed_all();
-            LOG(NOTICE,
-                "wano_sta: cascade exhausted, reset %d sp_failed flag(s) — looping back to highest priority",
-                n);
+            const int n = bwm_sta_reset_failed_all();
+            LOG(NOTICE, "bwm_sta: cascade exhausted, reset %d sp_failed flag(s) — looping back to highest priority", n);
         }
     }
 
     /* Schedule apply */
-    g_sta_state = WSTA_S_IDLE;
-    wano_sta_schedule_apply_timeout(apply_delay);
+    g_sta_state = BWM_STA_S_IDLE;
+    bwm_sta_schedule_apply_timeout(apply_delay);
 }
 
-/* Schedule WANO STA apply in `timeout` seconds */
-static void wano_sta_schedule_apply_timeout(double timeout)
+/* Schedule BWM STA apply in `timeout` seconds */
+static void bwm_sta_schedule_apply_timeout(double timeout)
 {
     /* Never cut a pending delayed apply short (e.g. post-assoc phase 2 hold-off) */
     if (ev_is_active(&g_sta_apply_timer) && ev_timer_remaining(EV_DEFAULT, &g_sta_apply_timer) >= timeout) return;
@@ -1688,36 +1681,36 @@ static void wano_sta_schedule_apply_timeout(double timeout)
     ev_timer_start(EV_DEFAULT, &g_sta_apply_timer);
 }
 
-/* Schedule WANO STA apply */
-static void wano_sta_schedule_apply(void)
+/* Schedule BWM STA apply */
+static void bwm_sta_schedule_apply(void)
 {
-    wano_sta_schedule_apply_timeout(0.0);
+    bwm_sta_schedule_apply_timeout(0.0);
 }
 
-static void wano_sta_apply(void)
+static void bwm_sta_apply(void)
 {
     /* We allow at most 1 test connection policy configured at a time. */
-    const int test_connection_count = wano_sta_test_connection_policy_count();
+    const int test_connection_count = bwm_sta_test_connection_policy_count();
     if (test_connection_count > 1)
     {
         LOG(ERR,
-            "wano_sta: %d test_connection policies configured, at most 1 is allowed -- doing nothing",
+            "bwm_sta: %d test_connection policies configured, at most 1 is allowed -- doing nothing",
             test_connection_count);
         return;
     }
 
     /* Detach policies that should no longer be attached; and check whether any
      * policy still needs attaching (which must go through the state machine). */
-    const bool pending_attach = wano_sta_detach_stale_policies();
+    const bool pending_attach = bwm_sta_detach_stale_policies();
 
-    const int wanted_count = wano_sta_wanted_policy_count();
-    const int attached_count = wano_sta_attached_policy_count();
+    const int wanted_count = bwm_sta_wanted_policy_count();
+    const int attached_count = bwm_sta_attached_policy_count();
 
     if (wanted_count <= 0)
     {
-        if (attached_count > 0 || g_sta_state != WSTA_S_IDLE)
+        if (attached_count > 0 || g_sta_state != BWM_STA_S_IDLE)
         {
-            wano_sta_teardown();  // will transition to WSTA_S_IDLE
+            bwm_sta_teardown();  // will transition to BWM_STA_S_IDLE
         }
         return;
     }
@@ -1725,34 +1718,34 @@ static void wano_sta_apply(void)
     /* Hold off the attach until CM acks that its backhaul CMU management is disarmed. */
     if (!g_cm_bh_cmu_disabled)
     {
-        wano_sta_set_cm_bh_cmu_disable(true); /* make sure the request is out */
-        LOG(INFO, "wano_sta: Waiting for CM %s ack before attaching", WANO_STA_CM_CFG_DISABLE);
+        bwm_sta_set_cm_bh_cmu_disable(true); /* make sure the request is out */
+        LOG(INFO, "bwm_sta: Waiting for CM %s ack before attaching", BWM_STA_CM_CFG_DISABLE);
         return;
     }
 
-    if (pending_attach || g_sta_state != WSTA_S_CRED_SET || attached_count < wanted_count)
+    if (pending_attach || g_sta_state != BWM_STA_S_CRED_SET || attached_count < wanted_count)
     {
-        wano_sta_apply_state_dispatch();
+        bwm_sta_apply_state_dispatch();
     }
     else
     {
-        wano_sta_start_pipelines();
+        bwm_sta_start_pipelines();
     }
 }
 
-static void wano_sta_apply_timer_fn(struct ev_loop *loop, ev_timer *w, int revent)
+static void bwm_sta_apply_timer_fn(struct ev_loop *loop, ev_timer *w, int revent)
 {
     (void)loop;
     (void)w;
     (void)revent;
 
-    LOG(DEBUG, "wano_sta: Apply timer callback called");
+    LOG(DEBUG, "bwm_sta: Apply timer callback called");
 
-    wano_sta_apply();
+    bwm_sta_apply();
 }
 
 /* Determine whether the given Wifi_VIF_State::state represents a failure. */
-static bool wano_sta_vif_state_is_failure(const char *state)
+static bool bwm_sta_vif_state_is_failure(const char *state)
 {
     if (state == NULL || state[0] == '\0') return false;
     if (strcmp(state, "scanning") == 0) return false;
@@ -1776,15 +1769,15 @@ static void callback_Wifi_VIF_State(
     /* STA VIF config change: */
     if (strcmp(new->mode, "sta") == 0)
     {
-        if (wano_sta_is_managed_vif(new->if_name)) /* If this is a STA VIF we care about */
+        if (bwm_sta_is_managed_vif(new->if_name)) /* If this is a STA VIF we care about */
         {
             const bool now_assoc = new->parent_exists &&new->parent[0] != '\0';
 
             /* Report the connection status of the currently attached policy. */
-            struct wano_sta_policy *attached_policy = wano_sta_attached_policy();
+            struct bwm_sta_policy *attached_policy = bwm_sta_attached_policy();
             if (attached_policy != NULL)
             {
-                wano_sta_policy_active_status_set(
+                bwm_sta_policy_active_status_set(
                         attached_policy,
                         new->if_name,
                         new->mld_if_name,
@@ -1793,7 +1786,7 @@ static void callback_Wifi_VIF_State(
             else
             {
                 /* Not really expected, log WARN */
-                LOG(WARN, "wano_sta: %s: VIF state update but no attached policy to report status for", new->if_name);
+                LOG(WARN, "bwm_sta: %s: VIF state update but no attached policy to report status for", new->if_name);
             }
 
             /* STA VIF parent MAC appeared --> associated. */
@@ -1801,24 +1794,24 @@ static void callback_Wifi_VIF_State(
             {
                 /* We are associated */
 
-                LOG(NOTICE, "wano_sta: %s: Associated (parent=%s)", new->if_name, new->parent);
+                LOG(NOTICE, "bwm_sta: %s: Associated (parent=%s)", new->if_name, new->parent);
 
                 /* Assoc + 4-way handshake success: report last_status "connected".
                  * Upgrade only: A VIF state update while associated should
                  * not downgrade an already reported L3/internet status. */
-                if (attached_policy != NULL && attached_policy->sp_last_status < WANO_STA_STATUS_CONNECTED_L2)
+                if (attached_policy != NULL && attached_policy->sp_last_status < BWM_STA_STATUS_CONNECTED_L2)
                 {
-                    attached_policy->sp_last_status = WANO_STA_STATUS_CONNECTED_L2;
-                    wano_sta_policy_last_status_set(attached_policy);
+                    attached_policy->sp_last_status = BWM_STA_STATUS_CONNECTED_L2;
+                    bwm_sta_policy_last_status_set(attached_policy);
                 }
 
                 if (attached_policy != NULL)
                 {
                     /* Try this STA first the next time this policy is attached. */
-                    wano_sta_policy_sta_promote(attached_policy, new->if_name);
+                    bwm_sta_policy_sta_promote(attached_policy, new->if_name);
 
                     /* Try this policy first on the next failover. */
-                    wano_sta_policy_queue_promote(attached_policy);
+                    bwm_sta_policy_queue_promote(attached_policy);
 
                     attached_policy->sp_currently_associated = true;
                     attached_policy->sp_any_associated = true;
@@ -1826,7 +1819,7 @@ static void callback_Wifi_VIF_State(
 
                 /* Associated -- stop the scan timer so we don't rotate away. */
                 ev_timer_stop(EV_DEFAULT, &g_sta_scan_timer);
-                wano_sta_schedule_apply();
+                bwm_sta_schedule_apply();
                 return;
             }
 
@@ -1842,10 +1835,10 @@ static void callback_Wifi_VIF_State(
 
                 attached_policy->sp_currently_associated = false;
 
-                const double timer_s = (double)WANO_STA_POST_ASSOC_RECOVERY_TIMEOUT;
+                const double timer_s = (double)BWM_STA_POST_ASSOC_RECOVERY_TIMEOUT;
 
                 LOG(NOTICE,
-                    "wano_sta: %s: Disassociated -- re-arming scan timer (%.0fs) for rotation if no recovery",
+                    "bwm_sta: %s: Disassociated -- re-arming scan timer (%.0fs) for rotation if no recovery",
                     new->if_name,
                     timer_s);
 
@@ -1855,19 +1848,19 @@ static void callback_Wifi_VIF_State(
             }
 
             /* Wifi connection failure for the current STA VIF detected via Wifi_VIF_State::state: */
-            if (attached_policy != NULL && new->state_exists && wano_sta_vif_state_is_failure(new->state)
+            if (attached_policy != NULL && new->state_exists && bwm_sta_vif_state_is_failure(new->state)
                 && ovsdb_update_changed(mon, SCHEMA_COLUMN(Wifi_VIF_State, state)))
             {
-                const char *cur_link = wano_sta_policy_current_link(attached_policy);
+                const char *cur_link = bwm_sta_policy_current_link(attached_policy);
 
                 if (cur_link != NULL && strcmp(cur_link, new->if_name) == 0)
                 {
-                    LOG(NOTICE, "wano_sta: %s: WiFi failure: %s", new->if_name, new->state);
+                    LOG(NOTICE, "bwm_sta: %s: WiFi failure: %s", new->if_name, new->state);
 
                     /* Report the detail WiFi failure reason in OVSDB: */
-                    attached_policy->sp_last_status = WANO_STA_STATUS_ERR_WIFI;
+                    attached_policy->sp_last_status = BWM_STA_STATUS_ERR_WIFI;
                     STRSCPY(attached_policy->sp_last_wifi_err, new->state);
-                    wano_sta_policy_last_status_set(attached_policy);
+                    bwm_sta_policy_last_status_set(attached_policy);
                 }
             }
         }
@@ -1876,8 +1869,8 @@ static void callback_Wifi_VIF_State(
         if (new->mld_if_name_exists &&new->mld_if_name[0] != '\0'
             && ovsdb_update_changed(mon, SCHEMA_COLUMN(Wifi_VIF_State, mld_if_name)))
         {
-            LOG(INFO, "wano_sta: %s: mld_if_name=%s updated, scheduling apply", new->if_name, new->mld_if_name);
-            wano_sta_schedule_apply();
+            LOG(INFO, "bwm_sta: %s: mld_if_name=%s updated, scheduling apply", new->if_name, new->mld_if_name);
+            bwm_sta_schedule_apply();
         }
     }
 }
@@ -1895,9 +1888,9 @@ static void callback_Connectivity_Check(
 
     name = (mon->mon_type == OVSDB_UPDATE_DEL) ? old->name : new->name;
     status = (mon->mon_type == OVSDB_UPDATE_DEL || !new->status_exists) ? "deleted" : new->status;
-    LOG(INFO, "wano_sta: CC '%s' status update: %s", name, status);
+    LOG(INFO, "bwm_sta: CC '%s' status update: %s", name, status);
 
-    wano_sta_schedule_apply();
+    bwm_sta_schedule_apply();
 }
 
 /*
@@ -1910,8 +1903,8 @@ static void callback_Connectivity_Check(
  *  - `status` is "connecting" or "connected" or anything else: policy active (attached)
  *  - `status` == null --> policy not active (attached): sta_uplink_active key removed
  */
-static void wano_sta_policy_active_status_set(
-        struct wano_sta_policy *sp,
+static void bwm_sta_policy_active_status_set(
+        struct bwm_sta_policy *sp,
         const char *vif_name,
         const char *mld_if_name,
         const char *status)
@@ -1959,14 +1952,14 @@ static void wano_sta_policy_active_status_set(
     if (count <= 0)
     {
         LOG(WARN,
-            "wano_sta: %s: Failed to update other_status:sta_uplink_active (status=%s)",
+            "bwm_sta: %s: Failed to update other_status:sta_uplink_active (status=%s)",
             wan_config_uuid,
             status != NULL ? status : "(cleared)");
         return;
     }
 
     LOG(INFO,
-        "wano_sta: %s: other_status:sta_uplink_active = %s",
+        "bwm_sta: %s: other_status:sta_uplink_active = %s",
         wan_config_uuid,
         status != NULL ? status : "(cleared)");
 }
@@ -1975,17 +1968,17 @@ static void wano_sta_policy_active_status_set(
  * Report this policy's last connection status into its WAN_Config->other_status
  * key "last_status". The key is set for every policy that has ever been tried.
  *
- * Expects sp->sp_last_status to be set; WANO_STA_STATUS_UNKNOWN removes the
+ * Expects sp->sp_last_status to be set; BWM_STA_STATUS_UNKNOWN removes the
  * key.
  */
-static void wano_sta_policy_last_status_set(struct wano_sta_policy *sp)
+static void bwm_sta_policy_last_status_set(struct bwm_sta_policy *sp)
 {
-    const char *status_str = wano_sta_status_str(sp->sp_last_status);
+    const char *status_str = bwm_sta_status_str(sp->sp_last_status);
     json_t *mutations;
     json_t *result;
     int count;
 
-    if (sp->sp_last_status == WANO_STA_STATUS_ERR_WIFI && sp->sp_last_wifi_err[0] != '\0')
+    if (sp->sp_last_status == BWM_STA_STATUS_ERR_WIFI && sp->sp_last_wifi_err[0] != '\0')
     {
         status_str = sp->sp_last_wifi_err; /* Detail WiFi error reason available */
     }
@@ -2017,204 +2010,207 @@ static void wano_sta_policy_last_status_set(struct wano_sta_policy *sp)
     if (count <= 0)
     {
         LOG(WARN,
-            "wano_sta: %s: Failed to update other_status:last_status (status=%s)",
+            "bwm_sta: %s: Failed to update other_status:last_status (status=%s)",
             sp->sp_uuid,
             status_str != NULL ? status_str : "(cleared)");
         return;
     }
 
-    LOG(INFO,
-        "wano_sta: %s: other_status:last_status = %s",
-        sp->sp_uuid,
-        status_str != NULL ? status_str : "(cleared)");
+    LOG(INFO, "bwm_sta: %s: other_status:last_status = %s", sp->sp_uuid, status_str != NULL ? status_str : "(cleared)");
 }
 
-/* Get wano_sta policy from internal bookkeeping, create a new one, if needed */
-static struct wano_sta_policy *wano_sta_policy_get_or_add(const char *policy_uuid)
+/* Get bwm_sta policy from internal bookkeeping, create a new one, if needed */
+static struct bwm_sta_policy *bwm_sta_policy_get_or_add(const char *policy_uuid)
 {
-    struct wano_sta_policy *sp = wano_sta_policy_get(policy_uuid);
+    struct bwm_sta_policy *sp = bwm_sta_policy_get(policy_uuid);
     if (sp != NULL) return sp;
 
     sp = CALLOC(1, sizeof(*sp));
     STRSCPY(sp->sp_uuid, policy_uuid);
-    sp->sp_scan_timeout = WANO_STA_SCAN_TIMEOUT_DEFAULT;
-    wano_sta_policy_sta_list_init(sp);
+    sp->sp_scan_timeout = BWM_STA_SCAN_TIMEOUT_DEFAULT;
+    bwm_sta_policy_sta_list_init(sp);
     ds_tree_insert(&g_sta_policies, sp, sp->sp_uuid);
     return sp;
 }
 
-/* Get/find wano_sta policy from internal bookkeeping */
-static struct wano_sta_policy *wano_sta_policy_get(const char *policy_uuid)
+/* Get/find bwm_sta policy from internal bookkeeping */
+static struct bwm_sta_policy *bwm_sta_policy_get(const char *policy_uuid)
 {
     return ds_tree_find(&g_sta_policies, policy_uuid);
 }
 
 /* Copy config into the policy; *changed reports whether association-affecting fields changed. */
-static void wano_sta_policy_set(
-        struct wano_sta_policy *sp,
+static void bwm_sta_policy_set(
+        struct bwm_sta_policy *sp,
         int wan_priority,
-        const struct wano_wan_config_sta *sta_cfg,
+        const struct bwm_sta_config *sta_cfg,
         bool *changed)
 {
     *changed = false;
 
     sp->sp_wan_priority = wan_priority;
 
-    *changed |= (strcmp(sp->sp_ssid, sta_cfg->wc_ssid) != 0);
-    STRSCPY(sp->sp_ssid, sta_cfg->wc_ssid);
+    *changed |= (strcmp(sp->sp_ssid, sta_cfg->sc_ssid) != 0);
+    STRSCPY(sp->sp_ssid, sta_cfg->sc_ssid);
 
-    *changed |= (strcmp(sp->sp_key, sta_cfg->wc_key) != 0);
-    *changed |= (strcmp(sp->sp_encryption, sta_cfg->wc_encryption) != 0);
-    *changed |= (strcmp(sp->sp_ifname, sta_cfg->wc_ifname) != 0);
-    *changed |= (strcmp(sp->sp_inet_role_str, sta_cfg->wc_inet_role) != 0);
-    *changed |= (sp->sp_test_connection != sta_cfg->wc_test_connection);
+    *changed |= (strcmp(sp->sp_key, sta_cfg->sc_key) != 0);
+    *changed |= (strcmp(sp->sp_encryption, sta_cfg->sc_encryption) != 0);
+    *changed |= (strcmp(sp->sp_ifname, sta_cfg->sc_ifname) != 0);
+    *changed |= (strcmp(sp->sp_inet_role_str, sta_cfg->sc_inet_role) != 0);
+    *changed |= (sp->sp_test_connection != sta_cfg->sc_test_connection);
 
     sp->sp_key[0] = '\0';
     sp->sp_encryption[0] = '\0';
     sp->sp_ifname[0] = '\0';
     sp->sp_connectivity_check[0] = '\0';
     sp->sp_inet_role_str[0] = '\0';
-    sp->sp_scan_timeout = WANO_STA_SCAN_TIMEOUT_DEFAULT;
-    sp->sp_test_connection = sta_cfg->wc_test_connection;
+    sp->sp_scan_timeout = BWM_STA_SCAN_TIMEOUT_DEFAULT;
+    sp->sp_test_connection = sta_cfg->sc_test_connection;
 
-    if (sta_cfg->wc_key[0] != '\0') STRSCPY(sp->sp_key, sta_cfg->wc_key);
-    if (sta_cfg->wc_encryption[0] != '\0') STRSCPY(sp->sp_encryption, sta_cfg->wc_encryption);
-    if (sta_cfg->wc_ifname[0] != '\0') STRSCPY(sp->sp_ifname, sta_cfg->wc_ifname);
+    if (sta_cfg->sc_key[0] != '\0') STRSCPY(sp->sp_key, sta_cfg->sc_key);
+    if (sta_cfg->sc_encryption[0] != '\0') STRSCPY(sp->sp_encryption, sta_cfg->sc_encryption);
+    if (sta_cfg->sc_ifname[0] != '\0') STRSCPY(sp->sp_ifname, sta_cfg->sc_ifname);
 
     /* A STA test connection policy is always unconditional (except in route
      * switching sense as we do not switch traffic to it). The controller is
      * expected not to attach a Connectivity_Check (via main uplink) to it,
      * as it does not make sense. If it would, we will simply ignore that connectivity check. */
-    if (sta_cfg->wc_connectivity_check[0] != '\0' && !sp->sp_test_connection)
+    if (sta_cfg->sc_connectivity_check[0] != '\0' && !sp->sp_test_connection)
     {
-        STRSCPY(sp->sp_connectivity_check, sta_cfg->wc_connectivity_check);
+        STRSCPY(sp->sp_connectivity_check, sta_cfg->sc_connectivity_check);
     }
-    else if (sta_cfg->wc_connectivity_check[0] != '\0')
+    else if (sta_cfg->sc_connectivity_check[0] != '\0')
     {
         LOG(NOTICE,
-            "wano_sta: %s: test_connection policy: ignoring connectivity_check=%s",
+            "bwm_sta: %s: test_connection policy: ignoring connectivity_check=%s",
             sp->sp_uuid,
-            sta_cfg->wc_connectivity_check);
+            sta_cfg->sc_connectivity_check);
     }
 
-    if (sta_cfg->wc_inet_role[0] != '\0') STRSCPY(sp->sp_inet_role_str, sta_cfg->wc_inet_role);
-    if (sta_cfg->wc_scan_timeout_exists) sp->sp_scan_timeout = sta_cfg->wc_scan_timeout;
+    if (sta_cfg->sc_inet_role[0] != '\0') STRSCPY(sp->sp_inet_role_str, sta_cfg->sc_inet_role);
+    if (sta_cfg->sc_scan_timeout_exists) sp->sp_scan_timeout = sta_cfg->sc_scan_timeout;
 }
 
-static void wano_sta_policy_remove(struct wano_sta_policy *sp)
+static void bwm_sta_policy_remove(struct bwm_sta_policy *sp)
 {
-    wano_sta_policy_queue_remove(sp);
+    bwm_sta_policy_queue_remove(sp);
     ds_tree_remove(&g_sta_policies, sp);
     FREE(sp);
 }
 
-/* Public API -- called from wano_wan on WAN_Config type=sta changes */
-void wano_sta_config_update(const char *policy_uuid, int wan_priority, const struct wano_wan_config_sta *sta_cfg)
+/* Public API -- called from bwm_main_sta on WAN_Config type=sta changes */
+void bwm_sta_config_update(const char *policy_uuid, int wan_priority, const struct bwm_sta_config *sta_cfg)
 {
-    struct wano_sta_policy *sp;
+    struct bwm_sta_policy *sp;
     bool changed;
 
     if (!g_sta_initialized)
     {
-        LOG(WARN, "wano_sta: Config update received before init, ignoring.");
+        LOG(WARN, "bwm_sta: Config update received before init, ignoring.");
         return;
     }
 
-    const bool is_new = (wano_sta_policy_get(policy_uuid) == NULL);
+    const bool is_new = (bwm_sta_policy_get(policy_uuid) == NULL);
 
-    sp = wano_sta_policy_get_or_add(policy_uuid);
+    sp = bwm_sta_policy_get_or_add(policy_uuid);
     if (sp == NULL) return;
 
     /* At least one STA policy present: CM backhaul CMU management must be off. */
-    wano_sta_set_cm_bh_cmu_disable(true);
+    bwm_sta_set_cm_bh_cmu_disable(true);
 
     const bool priority_changed = (sp->sp_wan_priority != wan_priority);
 
-    wano_sta_policy_set(sp, wan_priority, sta_cfg, &changed);
+    bwm_sta_policy_set(sp, wan_priority, sta_cfg, &changed);
 
     /* Insert new policy into policy queue by priority. */
     if (is_new)
     {
-        wano_sta_policy_queue_insert(sp);
+        bwm_sta_policy_queue_insert(sp);
     }
     else if (priority_changed && !sp->sp_test_connection)
     {
-        wano_sta_policy_queue_sort();
+        bwm_sta_policy_queue_sort();
     }
 
     /* Invalidate last status for this policy */
-    if (changed && sp->sp_last_status != WANO_STA_STATUS_UNKNOWN)
+    if (changed && sp->sp_last_status != BWM_STA_STATUS_UNKNOWN)
     {
-        sp->sp_last_status = WANO_STA_STATUS_UNKNOWN;
+        sp->sp_last_status = BWM_STA_STATUS_UNKNOWN;
         sp->sp_last_wifi_err[0] = '\0';
-        wano_sta_policy_last_status_set(sp);
+        bwm_sta_policy_last_status_set(sp);
     }
 
     if (changed && sp->sp_attached)
     {
-        wano_sta_policy_detach(sp);
+        bwm_sta_policy_detach(sp);
         /* Credentials changed — restart rotation from link 0 on the next attach. */
         sp->sp_rotation_idx = 0;
         sp->sp_rotation_exhausted = false;
     }
     else if (priority_changed && sp->sp_cred_valid)
     {
-        wano_sta_upsert_credential_config(sp);
+        bwm_sta_upsert_credential_config(sp);
     }
 
-    wano_sta_policy_warn_if_ssid_shadowed(sp);
+    bwm_sta_policy_warn_if_ssid_shadowed(sp);
 
     LOG(INFO,
-        "wano_sta: Policy %s update ssid=%s ifname=%s cc=%s priority=%d",
+        "bwm_sta: Policy %s update ssid=%s ifname=%s cc=%s priority=%d",
         sp->sp_uuid,
         sp->sp_ssid,
         sp->sp_ifname[0] != '\0' ? sp->sp_ifname : "(all)",
         sp->sp_connectivity_check[0] != '\0' ? sp->sp_connectivity_check : "(unconditional)",
         sp->sp_wan_priority);
 
-    wano_sta_schedule_apply();
+    bwm_sta_schedule_apply();
 }
 
-/* Public API -- called from wano_wan on WAN_Config type=sta removal */
-void wano_sta_config_remove(const char *policy_uuid)
+/* Detach the policy and delete it. An apply has to follow. */
+static void bwm_sta_policy_delete(struct bwm_sta_policy *sp)
 {
-    struct wano_sta_policy *sp;
-
-    if (!g_sta_initialized)
-    {
-        LOG(WARN, "wano_sta: Config remove received before init, ignoring.");
-        return;
-    }
-
-    sp = wano_sta_policy_get(policy_uuid);
-    if (sp == NULL) return;
-
-    LOG(INFO, "wano_sta: Policy %s removed", policy_uuid);
-    wano_sta_policy_detach(sp);
-    wano_sta_policy_remove(sp);
+    LOG(INFO, "bwm_sta: Policy %s removed", sp->sp_uuid);
+    bwm_sta_policy_detach(sp);
+    bwm_sta_policy_remove(sp);
 
     /* Last STA policy gone: hand backhaul CMU management back to CM. */
     if (ds_tree_is_empty(&g_sta_policies))
     {
-        wano_sta_set_cm_bh_cmu_disable(false);
+        bwm_sta_set_cm_bh_cmu_disable(false);
     }
-
-    wano_sta_schedule_apply();
 }
 
-bool wano_sta_init(void)
+/* Public API -- called from bwm_main_sta on WAN_Config type=sta removal */
+void bwm_sta_config_remove(const char *policy_uuid)
+{
+    struct bwm_sta_policy *sp;
+
+    if (!g_sta_initialized)
+    {
+        LOG(WARN, "bwm_sta: Config remove received before init, ignoring.");
+        return;
+    }
+
+    sp = bwm_sta_policy_get(policy_uuid);
+    if (sp == NULL) return;
+
+    bwm_sta_policy_delete(sp);
+
+    bwm_sta_schedule_apply();
+}
+
+bool bwm_sta_init(void)
 {
     if (g_sta_initialized) return true;
 
-    LOG(INFO, "wano_sta: Initializing");
+    LOG(INFO, "bwm_sta: Initializing");
 
     OVSDB_TABLE_INIT(Wifi_Radio_Config, if_name);
     OVSDB_TABLE_INIT(Wifi_VIF_Config, if_name);
     OVSDB_TABLE_INIT(Wifi_VIF_State, if_name);
     OVSDB_TABLE_INIT(Connectivity_Check, name);
 
-    ev_timer_init(&g_sta_apply_timer, wano_sta_apply_timer_fn, 0.0, 0.0);
-    ev_timer_init(&g_sta_scan_timer, wano_sta_scan_timer_fn, 0.0, 0.0);
+    ev_timer_init(&g_sta_apply_timer, bwm_sta_apply_timer_fn, 0.0, 0.0);
+    ev_timer_init(&g_sta_scan_timer, bwm_sta_scan_timer_fn, 0.0, 0.0);
 
     /* Wifi_VIF_State monitoring */
     OVSDB_TABLE_MONITOR_F(Wifi_VIF_State, C_VPACK("+", "if_name", "mode", "enabled", "mld_if_name", "parent", "state"));
@@ -2223,9 +2219,30 @@ bool wano_sta_init(void)
     OVSDB_TABLE_MONITOR_F(Connectivity_Check, C_VPACK("+", "name", "status"));
 
     /* CM backhaul CMU enable/disable init */
-    wano_sta_cm_bh_cmu_init();
+    bwm_sta_cm_bh_cmu_init();
 
     g_sta_initialized = true;
 
     return true;
+}
+
+void bwm_sta_fini(void)
+{
+    struct bwm_sta_policy *sp;
+
+    if (!g_sta_initialized) return;
+
+    LOG(INFO, "bwm_sta: Finalizing");
+
+    /* The same as if all the policies were removed, except that the apply
+     * cannot be left to its timer: the event loop is not running anymore */
+    while ((sp = ds_tree_head(&g_sta_policies)) != NULL)
+    {
+        bwm_sta_policy_delete(sp);
+    }
+    bwm_sta_apply();
+
+    ev_timer_stop(EV_DEFAULT, &g_sta_apply_timer);
+    ev_timer_stop(EV_DEFAULT, &g_sta_scan_timer);
+    ev_timer_stop(EV_DEFAULT, &g_sta_cm_confirm_timer);
 }

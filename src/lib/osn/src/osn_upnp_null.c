@@ -79,3 +79,10 @@ bool osn_upnp_get(osn_upnp_t *self, enum osn_upnp_mode *mode)
     return true;
 }
 
+bool osn_upnp_ext_ip_set(const char *ifname, const char *ext_ip)
+{
+    (void)ifname;
+    (void)ext_ip;
+
+    return true;
+}

@@ -154,7 +154,7 @@ static ovsdb_table_t table_Wifi_Radio_Config;
 static ovsdb_table_t table_DHCP_reserved_IP;
 static ovsdb_table_t table_Connection_Manager_Uplink;
 static ovsdb_table_t table_Openflow_Config;
-static ovsdb_table_t table_Openflow_Tag;
+static ovsdb_update_monitor_t monitor_Openflow_Tag;
 static ovsdb_table_t table_Openflow_Tag_Group;
 static ovsdb_table_t table_IPv6_Address;
 static ovsdb_table_t table_DHCPv6_Server;
@@ -452,10 +452,7 @@ static void callback_Openflow_Config(
     on_configuration_updated();
 }
 
-static void callback_Openflow_Tag(
-        ovsdb_update_monitor_t *mon,
-        struct schema_Openflow_Tag *old_rec,
-        struct schema_Openflow_Tag *config)
+static void callback_Openflow_Tag(ovsdb_update_monitor_t *mon)
 {
     on_configuration_updated();
 }
@@ -568,7 +565,11 @@ static bool gw_offline_enable_cfg_mon()
     OVSDB_TABLE_MONITOR(Wifi_Radio_Config, true);
     OVSDB_TABLE_MONITOR(DHCP_reserved_IP, true);
     OVSDB_TABLE_MONITOR(Openflow_Config, true);
-    OVSDB_TABLE_MONITOR(Openflow_Tag, true);
+    if (!ovsdb_update_monitor(&monitor_Openflow_Tag, callback_Openflow_Tag,
+                              SCHEMA_TABLE(Openflow_Tag), OMT_ALL))
+    {
+        LOG(ERR, "offline_cfg: Failed to monitor OVSDB table %s", SCHEMA_TABLE(Openflow_Tag));
+    }
     OVSDB_TABLE_MONITOR(Openflow_Tag_Group, true);
 
     OVSDB_TABLE_MONITOR(DHCPv6_Server, true);
@@ -1100,7 +1101,6 @@ void pm_gw_offline_init(void *data)
     OVSDB_TABLE_INIT(DHCP_reserved_IP, hw_addr);
     OVSDB_TABLE_INIT(Connection_Manager_Uplink, if_name);
     OVSDB_TABLE_INIT_NO_KEY(Openflow_Config);
-    OVSDB_TABLE_INIT_NO_KEY(Openflow_Tag);
     OVSDB_TABLE_INIT_NO_KEY(Openflow_Tag_Group);
 
     OVSDB_TABLE_INIT_NO_KEY(IPv6_Address);

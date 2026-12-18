@@ -203,6 +203,18 @@ menu "Common"
                 source "kconfig/Kconfig.osn.map_v6plus"
             endmenu
 
+            choice
+                prompt "mDNS service discovery"
+                default OSN_BACKEND_MDNS_SERVICE_NULL
+                source "kconfig/Kconfig.osn.mdns_backend"
+            endchoice
+
+            choice
+                prompt "SOCKS5 client"
+                default OSN_BACKEND_SOCKS5_CLIENT_NULL
+                source "kconfig/Kconfig.osn.socks5_backend"
+            endchoice
+
             source "kconfig/Kconfig.osn"
         endmenu
 

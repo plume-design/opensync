@@ -353,6 +353,8 @@ nl_conn_tx_try(struct nl_conn *conn)
         *seqno = 0;
         if (WARN_ON(fatal)) {
             nl_cmd_complete(cmd, true);
+            /* nl_cmd_complete frees the msg, don't mark it in flight below */
+            return true;
         }
         if (busy) {
             return false;

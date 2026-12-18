@@ -33,6 +33,7 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 #include "osn_map.h"
 #include "osn_map_v6plus.h"
+#include "osn_upnp.h"
 #include "osn_types.h"
 
 #include "memutil.h"
@@ -592,6 +593,8 @@ static bool nm2_mapcfg_ovsdb_state_upsert(struct nm2_mapcfg *mapcfg)
     {
         SCHEMA_SET_STR(MAP_State.map_ipv4_addr, FMT_osn_ip_addr(ipv4addr));
     }
+    /* The MAP interface may have no IPv4 address assigned, so tell UPnP about the actual shared MAP IPv4 address: */
+    osn_upnp_ext_ip_set(mapcfg->mc_if_name, MAP_State.map_ipv4_addr_exists ? MAP_State.map_ipv4_addr : NULL);
     /* MAP IPv6 address: */
     if (osn_map_ipv6_addr_get(mapcfg->mc_map, &ipv6addr))
     {
@@ -625,6 +628,8 @@ static bool nm2_mapcfg_ovsdb_state_upsert(struct nm2_mapcfg *mapcfg)
  */
 static bool nm2_mapcfg_ovsdb_state_delete(const char *if_name)
 {
+    osn_upnp_ext_ip_set(if_name, NULL);
+
     if (ovsdb_table_delete_where(
             &table_MAP_State,
             ovsdb_where_simple(SCHEMA_COLUMN(MAP_State, if_name), if_name)) == -1)
@@ -1274,6 +1279,7 @@ static bool nm2_mapcfg_set_update_map_rules_dhcp_all_apply(enum osn_map_type map
         if (nm2_mapcfg_set_update_map_rules_dhcp(mapcfg))
         {
             rv &= osn_map_apply(mapcfg->mc_map);
+            rv &= nm2_mapcfg_ovsdb_state_upsert(mapcfg);
         }
         else
         {

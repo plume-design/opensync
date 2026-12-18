@@ -416,6 +416,21 @@ static const osw_sta_assoc_links_t *ow_steer_bm_mlo_client_live_links(
     return &c->last_links;
 }
 
+/* Pre-association events (client not associated) are reported against the
+ * single BSS the client was interacting with. Empty if fallback_bssid is NULL. */
+static osw_sta_assoc_links_t ow_steer_bm_mlo_unassoc_links(
+        const struct osw_hwaddr *fallback_bssid,
+        const struct osw_hwaddr *sta_addr)
+{
+    osw_sta_assoc_links_t links;
+    MEMZERO(links);
+    if (fallback_bssid == NULL) return links;
+    links.links[0].local_sta_addr = *fallback_bssid;
+    links.links[0].remote_sta_addr = *sta_addr;
+    links.count = 1;
+    return links;
+}
+
 /* Find a tracked client by its association address (the m->clients key, which
  * equals ow_steer_bm's client/sta addr — the MLD MAC for MLO). */
 static struct ow_steer_bm_mlo_client *ow_steer_bm_mlo_client_by_assoc(
@@ -790,7 +805,7 @@ static struct ow_steer_bm_mlo_client *ow_steer_bm_mlo_client_get_or_create(
 static void ow_steer_bm_mlo_idle_notify(void *priv, bool idle)
 {
     struct ow_steer_bm_mlo_client *client = priv;
-    ow_steer_bm_mlo_report_misc(client->m, &client->addr, OW_STEER_BM_MLO_MISC_ACTIVITY);
+    ow_steer_bm_mlo_report_misc(client->m, &client->addr, NULL, OW_STEER_BM_MLO_MISC_ACTIVITY);
 }
 
 static void ow_steer_bm_mlo_idle_obs_alloc(struct ow_steer_bm_mlo_client *client)
@@ -946,6 +961,7 @@ void ow_steer_bm_mlo_client_untrack(ow_steer_bm_mlo_t *m, const struct osw_hwadd
 void ow_steer_bm_mlo_report_steering(
         ow_steer_bm_mlo_t *m,
         const struct osw_hwaddr *assoc,
+        const struct osw_hwaddr *fallback_bssid,
         const ow_steer_bm_mlo_steering_params_t *params)
 {
     if (m == NULL || assoc == NULL || params == NULL) return;
@@ -954,8 +970,9 @@ void ow_steer_bm_mlo_report_steering(
     if (client->bss_tracked == false) return;
 
     bool is_mlo = false;
-    const osw_sta_assoc_links_t *links = ow_steer_bm_mlo_client_live_links(client, &is_mlo);
-    if (links == NULL) return;
+    const osw_sta_assoc_links_t unassoc_links = ow_steer_bm_mlo_unassoc_links(fallback_bssid, &client->addr);
+    const osw_sta_assoc_links_t *assoc_links = ow_steer_bm_mlo_client_live_links(client, &is_mlo);
+    const osw_sta_assoc_links_t *links = assoc_links ?: &unassoc_links;
 
     size_t n_out = 0;
     Sts__BsMlo__LinkInfo **arr = ow_steer_bm_mlo_build_links(links, &n_out);
@@ -1001,6 +1018,7 @@ void ow_steer_bm_mlo_report_steering(
 void ow_steer_bm_mlo_report_misc(
         ow_steer_bm_mlo_t *m,
         const struct osw_hwaddr *sta_addr,
+        const struct osw_hwaddr *fallback_bssid,
         ow_steer_bm_mlo_misc_type_e type)
 {
     if (m == NULL || sta_addr == NULL) return;
@@ -1013,8 +1031,9 @@ void ow_steer_bm_mlo_report_misc(
     if (client->bss_tracked == false) return;
 
     bool is_mlo = false;
-    const osw_sta_assoc_links_t *links = ow_steer_bm_mlo_client_live_links(client, &is_mlo);
-    if (links == NULL) return;
+    const osw_sta_assoc_links_t unassoc_links = ow_steer_bm_mlo_unassoc_links(fallback_bssid, &client->addr);
+    const osw_sta_assoc_links_t *assoc_links = ow_steer_bm_mlo_client_live_links(client, &is_mlo);
+    const osw_sta_assoc_links_t *links = assoc_links ?: &unassoc_links;
 
     size_t n_out = 0;
     Sts__BsMlo__LinkInfo **arr = ow_steer_bm_mlo_build_links(links, &n_out);

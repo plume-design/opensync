@@ -1917,6 +1917,9 @@ gatekeeper_periodic(struct fsm_session *session)
 
     gk_multi_curl_timeout(fsm_gk_session, now);
 
+    /* Off the user path. The function itself runs the route lookup every 15 minutes. */
+    gk_curl_recheck_ipv6(&fsm_gk_session->ecurl, &fsm_gk_session->gk_server_info);
+
     /* remove expired entries from cache */
     gkc_ttl_cleanup();
 
@@ -2101,6 +2104,9 @@ gatekeeper_lookup_session(struct fsm_session *session)
     LOGD("%s: Adding new session %s", __func__, session->name);
     gk_session = CALLOC(1, sizeof(*gk_session));
     if (gk_session == NULL) return NULL;
+
+    /* Stay on IPv4 until the periodic check sees a working IPv6 path. */
+    gk_session->ecurl.ipv4_only = true;
 
     ds_tree_insert(sessions, gk_session, session);
 

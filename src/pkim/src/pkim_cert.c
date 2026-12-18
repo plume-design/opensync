@@ -36,6 +36,7 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 #include "netutil.h"
 #include "osp_pki.h"
 #include "osp_unit.h"
+#include "os_random.h"
 
 #include "pkim_cert.h"
 #include "pkim_ovsdb.h"
@@ -67,8 +68,8 @@ struct pkim_cert
     arena_frame_t pc_state_frame; /* Per-state arena frame */
     const char *pc_label;         /* Certificate identifier */
     pkim_cert_state_t pc_state;   /* Current certificate state */
-    time_t pc_start_date;         /* Certificate start date or 0 if not present */
-    time_t pc_expire_date;        /* Certificate expire date or 0 if not present */
+    int64_t pc_start_date;        /* Certificate start date (Unix time, 64-bit) or 0 if not present */
+    int64_t pc_expire_date;       /* Certificate expire date (Unix time, 64-bit) or 0 if not present */
     char pc_subject[1024];        /* Current certificate subject */
     const char *pc_est_server;    /* EST server for certificate requets */
     int pc_est_retries;           /* Number of EST request retries */
@@ -229,7 +230,7 @@ enum pkim_cert_state pkim_cert_state_CRT_VERIFY(pkim_cert_state_t *state, enum p
         self->pc_expire_date = 0;
     }
 
-    if (time(NULL) < self->pc_expire_date)
+    if ((int64_t)time(NULL) < self->pc_expire_date)
     {
         LOG(NOTICE, "pkim: %s: Certificate present: %s", self->pc_label, self->pc_subject);
         return pkim_cert_IDLE;
@@ -509,7 +510,7 @@ enum pkim_cert_state pkim_cert_state_IDLE(pkim_cert_state_t *state, enum pkim_ce
             {
                 pkim_ovsdb_status_set(self->pc_label, "overdue");
                 wait_time = PKIM_CERT_RENEW_WAIT * 0.5;
-                wait_time += (random() % PKIM_CERT_RENEW_WAIT) * 0.5;
+                wait_time += (os_random() % PKIM_CERT_RENEW_WAIT) * 0.5;
                 LOG(INFO,
                     "pkimt: %s: Certificate is overdue. Renewing in %s.",
                     self->pc_label,

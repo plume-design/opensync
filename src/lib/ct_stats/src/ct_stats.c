@@ -330,11 +330,16 @@ ct_stats_process_aggr(struct net_md_aggregator *to, struct net_md_aggregator *fr
     to->total_eth_pairs = from->total_eth_pairs;
     to->eth_pairs = from->eth_pairs;
     to->five_tuple_flows = from->five_tuple_flows;
-    to->active_accs = from->active_accs;
 
     tree = to->five_tuple_flows;
 
     ct_stats_process_accs(tree);
+
+    /*
+     * Count the flows to report from the shared trees. The source
+     * aggregator's active_accs is never reset and grows with every report.
+     */
+    to->active_accs = net_md_count_active_accs(to);
 
     return;
 
@@ -457,7 +462,11 @@ ct_stats_set_data_report_tag(struct net_md_stats_accumulator *acc)
     fkey = acc->fkey;
     if (fkey == NULL) return;
 
+    /* Release the tags set for the previous report window */
+    free_flow_key_data_reports(fkey);
+    fkey->data_report = NULL;
     fkey->num_data_report = 0;
+
     smac_report_set = NULL;
     dmac_report_set = NULL;
 
@@ -503,7 +512,7 @@ ct_stats_set_data_report_tag(struct net_md_stats_accumulator *acc)
         report_tags = CALLOC(1, sizeof(*report_tags));
         report_tags_array[idx] = report_tags;
 
-        report_tag = CALLOC(smac_report_set->nelems, sizeof(*report_tag));
+        report_tag = CALLOC(1, sizeof(*report_tag));
         report_tags->data_report = report_tag;
 
         report_tag->nelems = smac_report_set->nelems;
@@ -521,7 +530,7 @@ ct_stats_set_data_report_tag(struct net_md_stats_accumulator *acc)
         report_tags = CALLOC(1, sizeof(*report_tags));
         report_tags_array[idx] = report_tags;
 
-        report_tag = CALLOC(dmac_report_set->nelems, sizeof(*report_tag));
+        report_tag = CALLOC(1, sizeof(*report_tag));
         report_tags->data_report = report_tag;
 
         report_tag->nelems = dmac_report_set->nelems;
@@ -847,7 +856,8 @@ ct_stats_report_cb(fcm_collect_plugin_t *collector)
             max_flows = 0;
         }
     }
-    aggr = collector->plugin_ctx;
+    /* plugin_ctx is the ct_stats instance, not its aggregator */
+    aggr = ct_stats->aggr;
     if (aggr == NULL) return;
 
     aggr->max_reports = (size_t)max_flows;

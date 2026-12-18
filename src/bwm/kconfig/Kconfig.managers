@@ -1,0 +1,37 @@
+menuconfig MANAGER_BWM
+    bool "Backup WAN Manager (BWM)"
+    default y
+    help
+        Enable Backup WAN Manager (BWM)
+
+        BWM provides a backup Internet connection.
+
+        The SOCKS5 backup is configured via the Backup_WAN_Policy table. It
+        relies on NM2 with an mDNS service discovery backend
+        (Discovered_Service) and a SOCKS5 client backend
+        (SOCKS5_Config, SOCKS5_State).
+
+        The STA backup (a WiFi STA uplink) is configured via WAN_Config
+        rows of type "sta".
+
+        The two are not arbitrated: the controller is expected to configure
+        only one of them at a time.
+
+    config MANAGER_BWM_CFG
+        depends on MANAGER_BWM
+        string "BWM Startup configuration"
+        default "bwm;true"
+        help
+            Backup WAN Manager startup configuration
+            Optional crash backoff keys (;-separated key=value):
+            crash_count_max, crash_count_period, crash_recovery.
+            crash_count_max=0 disables. Ignored when needs_plan_b=true.
+
+    config MANAGER_BWM_SOCKS5_IP4_ADDR_PREF
+        depends on MANAGER_BWM
+        string "SOCKS5 backup tunnel interface IPv4 address prefix"
+        default "100.64.40"
+        help
+            The SOCKS5 backup uplink (proxy client tunnel) interface is
+            configured with the static address <prefix>.1/32 and an IPv6
+            ULA address fd00::<IPv4 address>/128.

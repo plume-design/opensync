@@ -37,6 +37,7 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 #include "network_metadata_report.h"
 #include "network_metadata.h"
 #include "fcm_report_filter.h"
+#include "network_metadata_utils.h"
 #include "fcm.h"
 #include "fcm_filter.h"
 #include "lan_stats.h"
@@ -191,7 +192,11 @@ lan_stats_set_data_report_tag(struct net_md_stats_accumulator *acc)
     fkey = acc->fkey;
     if (fkey == NULL) return;
 
+    /* Release the tags set for the previous report window */
+    free_flow_key_data_reports(fkey);
+    fkey->data_report = NULL;
     fkey->num_data_report = 0;
+
     smac_report_set = NULL;
     dmac_report_set = NULL;
 
@@ -237,7 +242,7 @@ lan_stats_set_data_report_tag(struct net_md_stats_accumulator *acc)
         report_tags = CALLOC(1, sizeof(*report_tags));
         report_tags_array[idx] = report_tags;
 
-        report_tag = CALLOC(smac_report_set->nelems, sizeof(*report_tag));
+        report_tag = CALLOC(1, sizeof(*report_tag));
         report_tags->data_report = report_tag;
 
         report_tag->nelems = smac_report_set->nelems;
@@ -255,7 +260,7 @@ lan_stats_set_data_report_tag(struct net_md_stats_accumulator *acc)
         report_tags = CALLOC(1, sizeof(*report_tags));
         report_tags_array[idx] = report_tags;
 
-        report_tag = CALLOC(dmac_report_set->nelems, sizeof(*report_tag));
+        report_tag = CALLOC(1, sizeof(*report_tag));
         report_tags->data_report = report_tag;
 
         report_tag->nelems = dmac_report_set->nelems;

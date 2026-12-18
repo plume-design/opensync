@@ -580,20 +580,17 @@ test_type_A_duplicate_query_duplicate_response(void)
 void
 test_update_v4_tag_generation(void)
 {
-    struct schema_Openflow_Local_Tag *local_tag;
-    struct schema_Openflow_Tag *regular_tag;
     struct fsm_policy_reply policy_reply;
     struct dns_response_s *dns_response;
     struct fqdn_pending_req req;
     char regular_tag_name[64];
     char local_tag_name[64];
     size_t max_capacity;
+    int values_len;
+    char **values;
     const char *res;
     bool rc;
     int i;
-
-    regular_tag = CALLOC(1, sizeof(*regular_tag));
-    local_tag = CALLOC(1, sizeof(*local_tag));
 
     /* Prepare a request */
     memset(&req, 0, sizeof(req));
@@ -616,30 +613,32 @@ test_update_v4_tag_generation(void)
     snprintf(regular_tag_name, sizeof(regular_tag_name), "${@%s}", g_tags[0].name);
     policy_reply.updatev4_tag = regular_tag_name;
     dns_response = &req.dns_response;
+    values = CALLOC(max_capacity, sizeof(*values));
+    values_len = 0;
     rc = fsm_dns_generate_update_tag(dns_response, &policy_reply,
-                                     regular_tag->device_value,
-                                     &regular_tag->device_value_len,
+                                     values, &values_len,
                                      max_capacity, 4);
     TEST_ASSERT_TRUE(rc);
-    TEST_ASSERT_EQUAL(max_capacity, regular_tag->device_value_len);
+    TEST_ASSERT_EQUAL(max_capacity, values_len);
+    fsm_dns_free_update_tag(values, values_len);
 
     memset(local_tag_name, 0, sizeof(local_tag_name));
     snprintf(local_tag_name, sizeof(local_tag_name), "${*%s}", g_ltags[0].name);
     policy_reply.updatev4_tag = local_tag_name;
+    values = CALLOC(max_capacity, sizeof(*values));
+    values_len = 0;
     rc = fsm_dns_generate_update_tag(dns_response, &policy_reply,
-                                     local_tag->values,
-                                     &local_tag->values_len,
+                                     values, &values_len,
                                      max_capacity, 4);
     TEST_ASSERT_TRUE(rc);
-    TEST_ASSERT_EQUAL(max_capacity, local_tag->values_len);
+    TEST_ASSERT_EQUAL(max_capacity, values_len);
+    fsm_dns_free_update_tag(values, values_len);
 
     /* Free allocated resources */
     for (i = 0; i < req.dns_response.ipv4_cnt; i++)
     {
         FREE(req.dns_response.ipv4_addrs[i]);
     }
-    FREE(regular_tag);
-    FREE(local_tag);
 }
 
 
@@ -649,20 +648,17 @@ test_update_v4_tag_generation(void)
 void
 test_update_v6_tag_generation(void)
 {
-    struct schema_Openflow_Local_Tag *local_tag;
-    struct schema_Openflow_Tag *regular_tag;
     struct fsm_policy_reply policy_reply;
     struct dns_response_s *dns_response;
     struct fqdn_pending_req req;
     char regular_tag_name[64];
     char local_tag_name[64];
     size_t max_capacity;
+    int values_len;
+    char **values;
     const char *res;
     bool rc;
     int i;
-
-    regular_tag = CALLOC(1, sizeof(*regular_tag));
-    local_tag = CALLOC(1, sizeof(*local_tag));
 
     /* Prepare a request */
     memset(&req, 0, sizeof(req));
@@ -685,27 +681,29 @@ test_update_v6_tag_generation(void)
     snprintf(regular_tag_name, sizeof(regular_tag_name), "${@%s}", g_tags[0].name);
     policy_reply.updatev6_tag = regular_tag_name;
     dns_response = &req.dns_response;
+    values = CALLOC(max_capacity, sizeof(*values));
+    values_len = 0;
     rc = fsm_dns_generate_update_tag(dns_response, &policy_reply,
-                                     regular_tag->device_value,
-                                     &regular_tag->device_value_len,
+                                     values, &values_len,
                                      max_capacity, 6);
     TEST_ASSERT_TRUE(rc);
-    TEST_ASSERT_EQUAL(max_capacity, regular_tag->device_value_len);
+    TEST_ASSERT_EQUAL(max_capacity, values_len);
+    fsm_dns_free_update_tag(values, values_len);
 
     memset(local_tag_name, 0, sizeof(local_tag_name));
     snprintf(local_tag_name, sizeof(local_tag_name), "${*%s}", g_ltags[1].name);
     policy_reply.updatev6_tag = local_tag_name;
+    values = CALLOC(max_capacity, sizeof(*values));
+    values_len = 0;
     rc = fsm_dns_generate_update_tag(dns_response, &policy_reply,
-                                     local_tag->values,
-                                     &local_tag->values_len,
+                                     values, &values_len,
                                      max_capacity, 6);
     TEST_ASSERT_TRUE(rc);
-    TEST_ASSERT_EQUAL(max_capacity, local_tag->values_len);
+    TEST_ASSERT_EQUAL(max_capacity, values_len);
+    fsm_dns_free_update_tag(values, values_len);
 
     /* Free allocated resources */
     for (i = 0; i < req.dns_response.ipv6_cnt; i++) FREE(req.dns_response.ipv6_addrs[i]);
-    FREE(regular_tag);
-    FREE(local_tag);
 }
 
 
@@ -715,17 +713,16 @@ test_update_v6_tag_generation(void)
 void
 test_update_v4_tag_generation_with_duplicates(void)
 {
-    struct schema_Openflow_Local_Tag *local_tag;
     struct fqdn_pending_req req;
     struct dns_response_s *dns_response;
     struct fsm_policy_reply policy_reply;
     char local_tag_name[64];
     size_t max_capacity;
+    int values_len;
+    char **values;
     const char *res;
     bool rc;
     int i;
-
-    local_tag = CALLOC(1, sizeof(*local_tag));
 
     /* Prepare a request */
     memset(&req, 0, sizeof(req));
@@ -750,21 +747,22 @@ test_update_v4_tag_generation_with_duplicates(void)
     snprintf(local_tag_name, sizeof(local_tag_name), "${*%s}", g_ltags[0].name);
     policy_reply.updatev4_tag = local_tag_name;
     dns_response = &req.dns_response;
+    values = CALLOC(max_capacity, sizeof(*values));
+    values_len = 0;
     rc = fsm_dns_generate_update_tag(dns_response, &policy_reply,
-                                     local_tag->values,
-                                     &local_tag->values_len,
+                                     values, &values_len,
                                      max_capacity, 4);
     TEST_ASSERT_TRUE(rc);
 
     /* Only one address should be present in the generated tag */
-    TEST_ASSERT_EQUAL(1, local_tag->values_len);
+    TEST_ASSERT_EQUAL(1, values_len);
 
     /* Free allocated resources */
     for (i = 0; i < req.dns_response.ipv4_cnt; i++)
     {
         FREE(req.dns_response.ipv4_addrs[i]);
     }
-    FREE(local_tag);
+    fsm_dns_free_update_tag(values, values_len);
 }
 
 
@@ -774,17 +772,16 @@ test_update_v4_tag_generation_with_duplicates(void)
 void
 test_update_v6_tag_generation_with_duplicates(void)
 {
-    struct schema_Openflow_Local_Tag *local_tag;
     struct fsm_policy_reply policy_reply;
     struct dns_response_s *dns_response;
     struct fqdn_pending_req req;
     char local_tag_name[64];
     size_t max_capacity;
+    int values_len;
+    char **values;
     const char *res;
     bool rc;
     int i;
-
-    local_tag = CALLOC(1, sizeof(*local_tag));
 
     /* Prepare a request */
     memset(&req, 0, sizeof(req));
@@ -807,18 +804,19 @@ test_update_v6_tag_generation_with_duplicates(void)
     snprintf(local_tag_name, sizeof(local_tag_name), "${*%s}", g_ltags[1].name);
     policy_reply.updatev6_tag = local_tag_name;
     dns_response = &req.dns_response;
+    values = CALLOC(max_capacity, sizeof(*values));
+    values_len = 0;
     rc = fsm_dns_generate_update_tag(dns_response, &policy_reply,
-                                     local_tag->values,
-                                     &local_tag->values_len,
+                                     values, &values_len,
                                      max_capacity, 6);
     TEST_ASSERT_TRUE(rc);
 
     /* Only one address should be present in the generated tag */
-    TEST_ASSERT_EQUAL(1, local_tag->values_len);
+    TEST_ASSERT_EQUAL(1, values_len);
 
     /* Free allocated resources */
     for (i = 0; i < req.dns_response.ipv6_cnt; i++) FREE(req.dns_response.ipv6_addrs[i]);
-    FREE(local_tag);
+    fsm_dns_free_update_tag(values, values_len);
 }
 
 
@@ -828,20 +826,19 @@ test_update_v6_tag_generation_with_duplicates(void)
 void
 test_update_v4_tag_generation_ip_expiration(void)
 {
-    struct schema_Openflow_Local_Tag *local_tag;
     struct fsm_policy_reply policy_reply;
     struct dns_response_s *dns_response;
     struct fqdn_pending_req req;
     char local_tag_name[64];
     size_t max_capacity;
+    int values_len;
+    char **values;
     const char *res;
     bool rc;
     int i;
 
 
     /* First case where number of ip address are less than max capacity */
-    local_tag = CALLOC(1, sizeof(*local_tag));
-
     /* Prepare a request */
     memset(&req, 0, sizeof(req));
     memset(&policy_reply, 0, sizeof(policy_reply));
@@ -865,14 +862,15 @@ test_update_v4_tag_generation_ip_expiration(void)
     snprintf(local_tag_name, sizeof(local_tag_name), "${*%s}", g_ltags[0].name);
     policy_reply.updatev4_tag = local_tag_name;
     dns_response = &req.dns_response;
+    values = CALLOC(max_capacity, sizeof(*values));
+    values_len = 0;
     rc = fsm_dns_generate_update_tag(dns_response, &policy_reply,
-                                     local_tag->values,
-                                     &local_tag->values_len,
+                                     values, &values_len,
                                      max_capacity, 4);
     TEST_ASSERT_TRUE(rc);
 
     /* Expected length index is 8 in the generated tag */
-    TEST_ASSERT_EQUAL(8, local_tag->values_len);
+    TEST_ASSERT_EQUAL(8, values_len);
 
     /* Free allocated resources */
     for (i = 0; i < req.dns_response.ipv4_cnt; i++)
@@ -880,11 +878,9 @@ test_update_v4_tag_generation_ip_expiration(void)
         FREE(req.dns_response.ipv4_addrs[i]);
     }
 
-    FREE(local_tag);
+    fsm_dns_free_update_tag(values, values_len);
 
     /* Second case where number of ip address are equal to max capacity */
-    local_tag = CALLOC(1, sizeof(*local_tag));
-
     /* Prepare a request */
     memset(&req, 0, sizeof(req));
     policy_reply.action = FSM_UPDATE_TAG;
@@ -907,14 +903,15 @@ test_update_v4_tag_generation_ip_expiration(void)
     snprintf(local_tag_name, sizeof(local_tag_name), "${*%s}", g_ltags[0].name);
     policy_reply.updatev4_tag = local_tag_name;
     dns_response = &req.dns_response;
+    values = CALLOC(max_capacity, sizeof(*values));
+    values_len = 0;
     rc = fsm_dns_generate_update_tag(dns_response, &policy_reply,
-                                     local_tag->values,
-                                     &local_tag->values_len,
+                                     values, &values_len,
                                      max_capacity, 4);
     TEST_ASSERT_TRUE(rc);
 
     /* Expected length index is 16 in the generated tag */
-    TEST_ASSERT_EQUAL(16, local_tag->values_len);
+    TEST_ASSERT_EQUAL(16, values_len);
 
     /* Free allocated resources */
     for (i = 0; i < req.dns_response.ipv4_cnt; i++)
@@ -922,11 +919,9 @@ test_update_v4_tag_generation_ip_expiration(void)
         FREE(req.dns_response.ipv4_addrs[i]);
     }
 
-    FREE(local_tag);
+    fsm_dns_free_update_tag(values, values_len);
 
     /* Third case where number of ip address are greater than max capacity */
-    local_tag = CALLOC(1, sizeof(*local_tag));
-
     /* Prepare a request */
     memset(&req, 0, sizeof(req));
     policy_reply.action = FSM_UPDATE_TAG;
@@ -949,14 +944,15 @@ test_update_v4_tag_generation_ip_expiration(void)
     snprintf(local_tag_name, sizeof(local_tag_name), "${*%s}", g_ltags[0].name);
     policy_reply.updatev4_tag = local_tag_name;
     dns_response = &req.dns_response;
+    values = CALLOC(max_capacity, sizeof(*values));
+    values_len = 0;
     rc = fsm_dns_generate_update_tag(dns_response, &policy_reply,
-                                     local_tag->values,
-                                     &local_tag->values_len,
+                                     values, &values_len,
                                      max_capacity, 4);
     TEST_ASSERT_TRUE(rc);
 
     /* Expected length index is 4 in the generated tag */
-    TEST_ASSERT_EQUAL(4, local_tag->values_len);
+    TEST_ASSERT_EQUAL(4, values_len);
 
     /* Free allocated resources */
     for (i = 0; i < req.dns_response.ipv4_cnt; i++)
@@ -964,7 +960,7 @@ test_update_v4_tag_generation_ip_expiration(void)
         FREE(req.dns_response.ipv4_addrs[i]);
     }
 
-    FREE(local_tag);
+    fsm_dns_free_update_tag(values, values_len);
 
 }
 
@@ -975,19 +971,18 @@ test_update_v4_tag_generation_ip_expiration(void)
 void
 test_update_v6_tag_generation_ip_expiration(void)
 {
-    struct schema_Openflow_Local_Tag *local_tag;
     struct fsm_policy_reply policy_reply;
     struct dns_response_s *dns_response;
     struct fqdn_pending_req req;
     char local_tag_name[64];
     size_t max_capacity;
+    int values_len;
+    char **values;
     const char *res;
     bool rc;
     int i;
 
     /* First case where number of ip address are less than max capacity */
-    local_tag = CALLOC(1, sizeof(*local_tag));
-
     /* Prepare a request */
     memset(&req, 0, sizeof(req));
     memset(&policy_reply, 0, sizeof(policy_reply));
@@ -1009,22 +1004,21 @@ test_update_v6_tag_generation_ip_expiration(void)
     snprintf(local_tag_name, sizeof(local_tag_name), "${*%s}", g_ltags[1].name);
     policy_reply.updatev6_tag = local_tag_name;
     dns_response = &req.dns_response;
+    values = CALLOC(max_capacity, sizeof(*values));
+    values_len = 0;
     rc = fsm_dns_generate_update_tag(dns_response, &policy_reply,
-                                     local_tag->values,
-                                     &local_tag->values_len,
+                                     values, &values_len,
                                      max_capacity, 6);
     TEST_ASSERT_TRUE(rc);
 
     /* Expected length index is 8 in the generated tag */
-    TEST_ASSERT_EQUAL(8, local_tag->values_len);
+    TEST_ASSERT_EQUAL(8, values_len);
 
     /* Free allocated resources */
     for (i = 0; i < req.dns_response.ipv6_cnt; i++) FREE(req.dns_response.ipv6_addrs[i]);
-    FREE(local_tag);
+    fsm_dns_free_update_tag(values, values_len);
 
     /* Second case where number of ip address are equal to max capacity */
-    local_tag = CALLOC(1, sizeof(*local_tag));
-
     /* Prepare a request */
     memset(&req, 0, sizeof(req));
     policy_reply.action = FSM_UPDATE_TAG;
@@ -1045,23 +1039,22 @@ test_update_v6_tag_generation_ip_expiration(void)
     snprintf(local_tag_name, sizeof(local_tag_name), "${*%s}", g_ltags[1].name);
     policy_reply.updatev6_tag = local_tag_name;
     dns_response = &req.dns_response;
+    values = CALLOC(max_capacity, sizeof(*values));
+    values_len = 0;
     rc = fsm_dns_generate_update_tag(dns_response, &policy_reply,
-                                     local_tag->values,
-                                     &local_tag->values_len,
+                                     values, &values_len,
                                      max_capacity, 6);
 
     TEST_ASSERT_TRUE(rc);
 
     /* Expected length index is 16 in the generated tag */
-    TEST_ASSERT_EQUAL(16, local_tag->values_len);
+    TEST_ASSERT_EQUAL(16, values_len);
 
     /* Free allocated resources */
     for (i = 0; i < req.dns_response.ipv6_cnt; i++) FREE(req.dns_response.ipv6_addrs[i]);
-    FREE(local_tag);
+    fsm_dns_free_update_tag(values, values_len);
 
     /* Third case where number of ip address are greater than max capacity */
-    local_tag = CALLOC(1, sizeof(*local_tag));
-
     /* Prepare a request */
     memset(&req, 0, sizeof(req));
     policy_reply.action = FSM_UPDATE_TAG;
@@ -1081,20 +1074,67 @@ test_update_v6_tag_generation_ip_expiration(void)
     memset(local_tag_name, 0, sizeof(local_tag_name));
     snprintf(local_tag_name, sizeof(local_tag_name), "${*%s}", g_ltags[1].name);
     policy_reply.updatev6_tag = local_tag_name;
+    values = CALLOC(max_capacity, sizeof(*values));
+    values_len = 0;
     rc = fsm_dns_generate_update_tag(dns_response, &policy_reply,
-                                     local_tag->values,
-                                     &local_tag->values_len,
+                                     values, &values_len,
                                      max_capacity, 6);
 
     TEST_ASSERT_TRUE(rc);
 
     /* Expected length index is 4 in the generated tag */
-    TEST_ASSERT_EQUAL(4, local_tag->values_len);
+    TEST_ASSERT_EQUAL(4, values_len);
 
     /* Free allocated resources */
     for (i = 0; i < req.dns_response.ipv6_cnt; i++) FREE(req.dns_response.ipv6_addrs[i]);
 
-    FREE(local_tag);
+    fsm_dns_free_update_tag(values, values_len);
+}
+
+static size_t g_upsert_device_value_cnt;
+static bool g_upsert_has_cloud_value;
+
+static bool
+test_regular_tag_updater(const char *table, const char *column,
+                         const char *value, json_t *row, ovs_uuid_t *uuid)
+{
+    json_t *device_value;
+
+    TEST_ASSERT_EQUAL_STRING(SCHEMA_TABLE(Openflow_Tag), table);
+    TEST_ASSERT_EQUAL_STRING(SCHEMA_COLUMN(Openflow_Tag, name), column);
+    TEST_ASSERT_EQUAL_STRING("dns_tag", value);
+    TEST_ASSERT_EQUAL_STRING("dns_tag",
+        json_string_value(json_object_get(row, SCHEMA_COLUMN(Openflow_Tag, name))));
+
+    device_value = json_object_get(row, SCHEMA_COLUMN(Openflow_Tag, device_value));
+    TEST_ASSERT_NOT_NULL(device_value);
+    TEST_ASSERT_EQUAL_STRING("set", json_string_value(json_array_get(device_value, 0)));
+    g_upsert_device_value_cnt = json_array_size(json_array_get(device_value, 1));
+
+    g_upsert_has_cloud_value =
+        (json_object_get(row, SCHEMA_COLUMN(Openflow_Tag, cloud_value)) != NULL);
+
+    json_decref(row);
+    return true;
+}
+
+/**
+ * @brief test regular tag upsert leaves cloud_value untouched
+ */
+void
+test_upsert_regular_tag_keeps_cloud_value(void)
+{
+    char *values[] = { "1.1.1.1", "2.2.2.2", "3.3.3.3" };
+    bool rc;
+
+    g_upsert_device_value_cnt = 0;
+    g_upsert_has_cloud_value = true;
+
+    rc = fsm_dns_upsert_regular_tag("dns_tag", values, ARRAY_SIZE(values),
+                                    test_regular_tag_updater);
+    TEST_ASSERT_TRUE(rc);
+    TEST_ASSERT_EQUAL(ARRAY_SIZE(values), g_upsert_device_value_cnt);
+    TEST_ASSERT_FALSE(g_upsert_has_cloud_value);
 }
 
 /**
@@ -1398,6 +1438,7 @@ main(int argc, char *argv[])
     RUN_TEST(test_type_A_duplicate_query_duplicate_response);
     RUN_TEST(test_update_v4_tag_generation_ip_expiration);
     RUN_TEST(test_update_v6_tag_generation_ip_expiration);
+    RUN_TEST(test_upsert_regular_tag_keeps_cloud_value);
     RUN_TEST(test_gk_dns_cache);
     RUN_TEST(test_reverse_lookup);
     RUN_TEST(test_kconfig_query_response);

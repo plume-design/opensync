@@ -128,12 +128,17 @@ int main(int argc, char ** argv)
     nm2_route_rule_init();
     nm2_4in6_map_init();
     nm2_fqdn_resolve_init();
+    nm2_mdns_init();
+    nm2_socks5_client_init();
     nm2_bridge_init();
     nm2_if_init();
     ovsdb_bridge_create(CONFIG_TARGET_LAN_BRIDGE_NAME);
     nm2_open_vswitch_init();
 
     ev_run(loop, 0);
+
+    nm2_mdns_fini(); // needs to be callled before stopping OVSDB
+    nm2_socks5_client_fini();
 
     if (!ovsdb_stop_loop(loop)) {
         LOGE("Stopping NM "

@@ -153,7 +153,12 @@ void lan_stats_process_aggr(struct net_md_aggregator *to, struct net_md_aggregat
     to->total_eth_pairs = from->total_eth_pairs;
     to->eth_pairs = from->eth_pairs;
     to->five_tuple_flows = from->five_tuple_flows;
-    to->active_accs = from->active_accs;
+
+    /*
+     * Count the flows to report from the shared trees. The source
+     * aggregator's active_accs is never reset and grows with every report.
+     */
+    to->active_accs = net_md_count_active_accs(to);
 
     net_md_log_aggr(to);
 

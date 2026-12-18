@@ -188,13 +188,12 @@ void __test_qosm_filter_callback_Interface_Classifier(
     callback_Interface_Classifier(mon, old_rec, new_rec);
 }
 
-static void callback_Openflow_Tag(
+// To be used by test_qosm module only
+void __test_qosm_filter_callback_Openflow_Tag(
         ovsdb_update_monitor_t *mon,
         struct schema_Openflow_Tag *old_rec,
         struct schema_Openflow_Tag *tag)
 {
-    TRACE();
-
     if (mon->mon_type == OVSDB_UPDATE_NEW)
     {
         om_tag_add_from_schema(tag);
@@ -211,15 +210,6 @@ static void callback_Openflow_Tag(
     }
 }
 
-// To be used by test_qosm module only
-void __test_qosm_filter_callback_Openflow_Tag(
-        ovsdb_update_monitor_t *mon,
-        struct schema_Openflow_Tag *old_rec,
-        struct schema_Openflow_Tag *tag)
-{
-    callback_Openflow_Tag(mon, old_rec, tag);
-}
-
 static int qosm_filter_ovsdb_init(void)
 {
     LOGI("Initializing QOSM tables");
@@ -234,8 +224,7 @@ static int qosm_filter_ovsdb_init(void)
     // Initialize OVSDB monitor callbacks
     OVSDB_TABLE_MONITOR(Interface_Classifier, false);
     OVSDB_TABLE_MONITOR_F(IP_Interface, C_VPACK("if_name", "ingress_classifier", "egress_classifier"));
-    // tests call callback_Openflow_Tag directly, so we keep using it
-    OVSDB_TABLE_MONITOR(Openflow_Tag, false);
+    om_standard_callback_openflow_tag(&table_Openflow_Tag);
     om_standard_callback_openflow_local_tag(&table_Openflow_Local_Tag);
     om_standard_callback_openflow_tag_group(&table_Openflow_Tag_Group);
 

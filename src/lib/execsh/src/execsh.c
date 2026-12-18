@@ -104,6 +104,11 @@ void execsh_async_init(execsh_async_t *esa, execsh_async_fn_t *fn)
 
     esa->esa_shell = execsh_default_shell;
     execsh_async_set(esa, NULL, NULL);
+
+    esa->esa_stdout_iobuf = esa->esa_stdout_buf;
+    esa->esa_stdout_iobufsz = sizeof(esa->esa_stdout_buf);
+    esa->esa_stderr_iobuf = esa->esa_stderr_buf;
+    esa->esa_stderr_iobufsz = sizeof(esa->esa_stderr_buf);
 }
 
 /*
@@ -119,6 +124,40 @@ void execsh_async_set(
 {
     esa->esa_loop = loop == NULL ? EV_DEFAULT : loop;
     esa->esa_io_fn = io_fn == NULL ? execsh_async_io_fn : io_fn;
+}
+
+/*
+ * Same as execsh_async_init(), but with optional custom stdout/stderr line
+ * buffers. NULL selects the built-in buffer.
+ */
+void execsh_async_init2(
+        execsh_async_t *esa,
+        execsh_async_fn_t *fn,
+        char *stdout_buf,
+        size_t stdout_bufsz,
+        char *stderr_buf,
+        size_t stderr_bufsz)
+{
+    execsh_async_init(esa, fn);
+
+    /* read_until() needs room for at least one byte and the terminator */
+    if ((stdout_buf != NULL && stdout_bufsz < 2) || (stderr_buf != NULL && stderr_bufsz < 2))
+    {
+        LOG(WARN, "execsh_async: Custom I/O buffers must be at least two bytes long. Using the built-in buffers.");
+        return;
+    }
+
+    if (stdout_buf != NULL)
+    {
+        esa->esa_stdout_iobuf = stdout_buf;
+        esa->esa_stdout_iobufsz = stdout_bufsz;
+    }
+
+    if (stderr_buf != NULL)
+    {
+        esa->esa_stderr_iobuf = stderr_buf;
+        esa->esa_stderr_iobufsz = stderr_bufsz;
+    }
 }
 
 /*
@@ -166,13 +205,13 @@ pid_t execsh_async_start_a(
 
     read_until_init(
             &esa->esa_stdout_ru,
-            esa->esa_stdout_buf,
-            sizeof(esa->esa_stdout_buf));
+            esa->esa_stdout_iobuf,
+            esa->esa_stdout_iobufsz);
 
     read_until_init(
             &esa->esa_stderr_ru,
-            esa->esa_stderr_buf,
-            sizeof(esa->esa_stderr_buf));
+            esa->esa_stderr_iobuf,
+            esa->esa_stderr_iobufsz);
 
     /**
      * Create STDIN/STDOUT/STDERR: common pipes

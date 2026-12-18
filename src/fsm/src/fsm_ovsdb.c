@@ -223,6 +223,8 @@ fsm_init_mgr(struct ev_loop *loop)
 void
 fsm_reset_mgr(void)
 {
+    struct fsm_dpi_client_tags *dpi_tag;
+    struct fsm_dpi_client_tags *next_tag;
     struct fsm_session *session;
     struct fsm_session *remove;
     struct fsm_session *next;
@@ -241,6 +243,19 @@ fsm_reset_mgr(void)
         fsm_free_session(remove);
         session = next;
     }
+
+    /* Clean up dpi client tags tree */
+    dpi_tag = ds_tree_head(&mgr->dpi_client_tags_tree);
+    while (dpi_tag != NULL)
+    {
+        next_tag = ds_tree_next(&mgr->dpi_client_tags_tree, dpi_tag);
+        ds_tree_remove(&mgr->dpi_client_tags_tree, dpi_tag);
+        FREE(dpi_tag->client_plugin_name);
+        FREE(dpi_tag->name);
+        FREE(dpi_tag);
+        dpi_tag = next_tag;
+    }
+
     free_str_tree(mgr->mqtt_headers);
 }
 
@@ -487,6 +502,7 @@ fsm_update_client_table(struct fsm_session *session, char *table_name)
     if (cmp == 0) return;
 
 update:
+    FREE(session->policy_client.name);
     session->policy_client.name = IS_NULL_PTR(table_name) ? NULL : STRDUP(table_name);
     fsm_update_client(session, table);
 }
@@ -1680,24 +1696,29 @@ callback_Node_Config(ovsdb_update_monitor_t *mon,
 }
 
 
+static bool
+fsm_is_fcm_ipc_collector(const char *name)
+{
+    return (strcmp(name, "ct_stats") == 0) || (strcmp(name, "traffic_class_stats") == 0);
+}
+
+
 static void
 fsm_enable_ct_stats_comms(struct schema_FCM_Collector_Config *node_cfg)
 {
     struct fsm_mgr *mgr;
     bool ret;
-    int cmp;
 
     mgr = fsm_get_mgr();
 
+    /* If the feature is not of interest, bail */
+    if (!fsm_is_fcm_ipc_collector(node_cfg->name)) return;
+
+    /* Count it even if the IPC is already up, so its removal is tracked */
+    mgr->fcm_ipc_users++;
+
     /* Bail if the osbus connection to FCM is already established */
     if (mgr->osbus_flags & FSM_OSBUS_FCM) return;
-
-    /* Check if the fcm feature is of interest */
-    cmp = strcmp(node_cfg->name, "ct_stats");
-
-    if (cmp != 0) cmp = strcmp(node_cfg->name, "traffic_class_stats");
-    /* If the feature is not of interest, bail */
-    if (cmp != 0) return;
 
     /* Initialize the FSM osbus end point */
     ret = fsm_ipc_init_client();
@@ -1717,16 +1738,19 @@ static void
 fsm_disable_ct_stats_comms(struct schema_FCM_Collector_Config *old_rec)
 {
     struct fsm_mgr *mgr;
-    int cmp;
 
     mgr = fsm_get_mgr();
 
+    /* If the feature is not of interest, bail */
+    if (!fsm_is_fcm_ipc_collector(old_rec->name)) return;
+
+    if (mgr->fcm_ipc_users > 0) mgr->fcm_ipc_users--;
+
+    /* Keep the IPC up if there are remaining ipc users */
+    if (mgr->fcm_ipc_users > 0) return;
+
     /* Bail if the osbus connection to FCM is not established */
     if (!(mgr->osbus_flags & FSM_OSBUS_FCM)) return;
-
-    /* Check if the fcm feature is of interest */
-    cmp = strcmp(old_rec->name, "ct_stats");
-    if (cmp != 0) return;
 
     /* Close the FSM osbus end point */
     fsm_ipc_terminate_client();

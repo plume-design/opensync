@@ -64,17 +64,12 @@ bool lan_clients_check_oftag(char *oftag)
 
 bool lan_clients_add_oftag(char *oftag)
 {
-    pjs_errmsg_t err;
     ovs_uuid_t uuid;
-    struct schema_Openflow_Tag eth_tag;
 
     LOGD("%s: adding oftag", oftag);
 
-    memset(&eth_tag, 0, sizeof(eth_tag));
-    STRSCPY(eth_tag.name, OFTAG_LOCAL_ETH_DEVICES);
-
     if (false == ovsdb_sync_insert(OVSDB_OPENFLOW_TAG_TABLE,
-                                   schema_Openflow_Tag_to_json(&eth_tag, err),
+                                   json_pack("{ s : s }", "name", OFTAG_LOCAL_ETH_DEVICES),
                                    &uuid))
     {
         LOGE("%s: adding oftag", oftag);

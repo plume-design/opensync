@@ -256,6 +256,7 @@ fsm_oms_get_best_version(struct fsm_session *session, char *name)
     if (oms_entry == NULL) return NULL;
 
     object = CALLOC(1, sizeof(*object));
+    if (object == NULL) return NULL;
 
     object->object = name;
     object->version = oms_entry->version;

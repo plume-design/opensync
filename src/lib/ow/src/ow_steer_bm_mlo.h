@@ -91,11 +91,13 @@ void ow_steer_bm_mlo_client_untrack(ow_steer_bm_mlo_t *m, const struct osw_hwadd
 void ow_steer_bm_mlo_report_steering(
         ow_steer_bm_mlo_t *m,
         const struct osw_hwaddr *assoc,
+        const struct osw_hwaddr *fallback_bssid,
         const ow_steer_bm_mlo_steering_params_t *params);
 
 void ow_steer_bm_mlo_report_misc(
         ow_steer_bm_mlo_t *m,
         const struct osw_hwaddr *sta_addr,
+        const struct osw_hwaddr *fallback_bssid,
         ow_steer_bm_mlo_misc_type_e type);
 
 #endif /* OW_STEER_BM_MLO_H_INCLUDED */

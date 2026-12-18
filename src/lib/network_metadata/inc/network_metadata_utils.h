@@ -98,6 +98,7 @@ void free_flow_counters(struct flow_counters *counters);
 void free_flow_key(struct flow_key *key);
 void free_flow_key_vdr_data(struct flow_key *key);
 int net_md_copy_flow_key_vdr_data(struct flow_key *dst_fkey, struct flow_key *src_fkey);
+void free_flow_key_data_reports(struct flow_key *key);
 void free_node_info(struct node_info *node);
 struct net_md_stats_accumulator *
 net_md_treelookup_acc(struct net_md_eth_pair *pair,
@@ -143,6 +144,7 @@ void net_md_set_counters(struct net_md_aggregator *aggr,
                          struct net_md_stats_accumulator *acc,
                          struct flow_counters *counters);
 void net_md_report_accs(struct net_md_aggregator *aggr);
+size_t net_md_count_active_accs(struct net_md_aggregator *aggr);
 
 
 /**

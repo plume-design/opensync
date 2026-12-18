@@ -1627,6 +1627,66 @@ void net_md_report_accs(struct net_md_aggregator *aggr)
 }
 
 
+static size_t net_md_count_active_flows(ds_tree_t *tree)
+{
+    struct net_md_stats_accumulator *acc;
+    struct net_md_flow *flow;
+    size_t count;
+
+    if (tree == NULL) return 0;
+
+    count = 0;
+    ds_tree_foreach(tree, flow)
+    {
+        acc = flow->tuple_stats;
+        if (acc->state == ACC_STATE_WINDOW_ACTIVE || acc->report) count++;
+    }
+
+    return count;
+}
+
+
+/**
+ * @brief counts the accumulators to be reported in the current window
+ *
+ * Walks the aggregator's flow trees the same way net_md_report_accs()
+ * does, and returns an upper bound of the number of stats the next report
+ * will add to the window.
+ *
+ * @param aggr the aggregator
+ * @return the number of accumulators to report
+ */
+size_t net_md_count_active_accs(struct net_md_aggregator *aggr)
+{
+    struct net_md_eth_pair *eth_pair;
+    size_t eth_flows;
+    size_t count;
+
+    if (aggr == NULL) return 0;
+
+    count = 0;
+    if ((aggr->report_flow_type & NET_MD_LAN_FLOWS) && (aggr->eth_pairs != NULL))
+    {
+        ds_tree_foreach(aggr->eth_pairs, eth_pair)
+        {
+            /* The ethernet accumulator is reported if any of its flows is active */
+            eth_flows = net_md_count_active_flows(&eth_pair->ethertype_flows);
+            if (eth_flows != 0 || eth_pair->mac_stats->state == ACC_STATE_WINDOW_ACTIVE) count++;
+            if (aggr->report_all_samples) count += eth_flows;
+
+            count += net_md_count_active_flows(&eth_pair->five_tuple_flows);
+        }
+    }
+
+    if ((aggr->report_flow_type & NET_MD_IP_FLOWS) || (aggr->report_flow_type & NET_MD_TC_FLOWS))
+    {
+        count += net_md_count_active_flows(aggr->five_tuple_flows);
+    }
+
+    return count;
+}
+
+
 static void net_md_free_stats(struct flow_stats *stats)
 {
     /* Free the key if we own it (e.g., synthetic keys for aggregated buckets) */
@@ -2348,8 +2408,23 @@ net_md_update_flow_key(struct net_md_aggregator *aggr,
     /* Update flow tags */
     net_md_update_flow_tags(fkey, flowkey_pb);
 
-    if (flowkey_pb->networkzone) fkey->networkid = STRDUP(flowkey_pb->networkzone);
-    if (flowkey_pb->uplinkname) fkey->uplinkname = STRDUP(flowkey_pb->uplinkname);
+    /*
+     * The flow key lives across reports: replace the strings only when they
+     * change, and release the previous values.
+     */
+    if (flowkey_pb->networkzone != NULL &&
+        (fkey->networkid == NULL || strcmp(fkey->networkid, flowkey_pb->networkzone) != 0))
+    {
+        FREE(fkey->networkid);
+        fkey->networkid = STRDUP(flowkey_pb->networkzone);
+    }
+
+    if (flowkey_pb->uplinkname != NULL &&
+        (fkey->uplinkname == NULL || strcmp(fkey->uplinkname, flowkey_pb->uplinkname) != 0))
+    {
+        FREE(fkey->uplinkname);
+        fkey->uplinkname = STRDUP(flowkey_pb->uplinkname);
+    }
 
     /* Update vendor data */
     net_md_update_vendor_data(fkey, flowkey_pb);

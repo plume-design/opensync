@@ -27,6 +27,7 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 #include <errno.h>
 #include <string.h>
 #include <stdio.h>
+#include <netinet/in.h>
 
 #include "mupnp_server.h"
 #include "const.h"
@@ -45,6 +46,10 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 // Constatnt empty interface string
 static const char * const EMPTY_IFC = "";
+
+// External IPv4 to report via ext_ip= when ext interface has no usable address (e.g. MAP)
+static char g_ext_ip_ifname[C_IFNAME_LEN];
+static char g_ext_ip[INET_ADDRSTRLEN];
 
 // mupnp server object structure
 struct upnp_server
@@ -231,6 +236,21 @@ bool mupnp_server_detach(mupnp_server_t *self, const char *ifname)
     return false;
 }
 
+bool mupnp_server_ext_ip_set(const char *ifname, const char *ext_ip)
+{
+    if (ext_ip == NULL) ext_ip = "";
+    if (0 == strcmp(g_ext_ip_ifname, ifname) && 0 == strcmp(g_ext_ip, ext_ip)) return false;
+
+    STRSCPY_WARN(g_ext_ip_ifname, ifname);
+    STRSCPY_WARN(g_ext_ip, ext_ip);
+    return true;
+}
+
+bool mupnp_server_is_external(const mupnp_server_t *self, const char *ifname)
+{
+    return 0 == strcmp(self->ext_ifc4, ifname);
+}
+
 enum config_file_err
 {
     CFERR_NONE = 0,
@@ -255,6 +275,20 @@ static enum config_file_err create_config_file(const mupnp_server_t *self)
         n += snprintf(fbuf + n, sizeof(fbuf) - n, "ext_ifname=%s\n", self->ext_ifc4);
         if ((size_t)n >= sizeof(fbuf)) return CFERR_NO_MEM;
         is_ext = true;
+
+        if (g_ext_ip[0] != '\0' && 0 == strcmp(self->ext_ifc4, g_ext_ip_ifname))
+        {
+            // miniupnpd 2.2+ refuses to start with a private ext_ip
+            if (is_private_ip(g_ext_ip))
+            {
+                LOG(INFO, "miniupnp: %s: External IP %s is private, not setting ext_ip", self->ext_ifc4, g_ext_ip);
+            }
+            else
+            {
+                n += snprintf(fbuf + n, sizeof(fbuf) - n, "ext_ip=%s\n", g_ext_ip);
+                if ((size_t)n >= sizeof(fbuf)) return CFERR_NO_MEM;
+            }
+        }
     }
 
     if(self->ext_ifc6 != EMPTY_IFC)

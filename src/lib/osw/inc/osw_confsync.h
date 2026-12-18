@@ -103,6 +103,22 @@ osw_confsync_register_changed_fn(struct osw_confsync *cs,
 void
 osw_confsync_unregister_changed(struct osw_confsync_changed *c);
 
+/**
+ * Postpone (re)configuration until duration_nsec from now.
+ *
+ * A hold can start only when confsync is idle, so nothing
+ * it requested is still being applied. Otherwise this
+ * returns false and the caller should retry later, eg. from
+ * an osw_confsync_changed_fn_t callback. While held, a
+ * subsequent call replaces the deadline. When it expires
+ * confsync resumes with whatever config and state changes
+ * arrived in the meantime.
+ *
+ * @return true if confsync is held.
+ */
+bool
+osw_confsync_postpone(struct osw_confsync *cs, uint64_t duration_nsec);
+
 /* FIXME. osw_confsync_set_retry_seconds() */
 /* FIXME. osw_confsync_set_enabled() */
 

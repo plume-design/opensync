@@ -107,17 +107,15 @@ fsm_process_added_tag(struct fsm_session *client_session,
 }
 
 
-bool
-is_in_set(size_t elem_size, char values[][elem_size], size_t values_len,
-          char *checking)
+static bool
+fsm_dpi_client_is_in_set(json_t *values, const char *checking)
 {
+    json_t *jval;
     size_t i;
-    int ret;
 
-    for (i = 0; i < values_len; i++)
+    json_array_foreach(values, i, jval)
     {
-        ret = strcmp(values[i], checking);
-        if (!ret) return true;
+        if (!strcmp(json_string_value(jval), checking)) return true;
     }
     return false;
 }
@@ -127,18 +125,14 @@ static bool
 fsm_dpi_client_generate_update_tag(struct str_set *attributes,
                                    char *tag_name)
 {
-    struct schema_Openflow_Tag *openflow_tag;
     om_tag_list_entry_t *iter;
     om_tag_list_entry_t *e;
-    size_t max_capacity;
-    pjs_errmsg_t err;
+    json_t *jdevice;
     om_tag_t *tag;
     json_t *jrow;
     char *adding;
     size_t i;
-    bool rc;
 
-    rc = false;
     tag = om_tag_find_by_name(tag_name, false);
     if (!tag) return false;
 
@@ -146,71 +140,36 @@ fsm_dpi_client_generate_update_tag(struct str_set *attributes,
     e = om_tag_list_entry_find_by_value(&tag->values, attributes->array[0]);
     if (e != NULL) return true;
 
-    openflow_tag = CALLOC(1, sizeof(*openflow_tag));
-    max_capacity = ARRAY_SIZE(openflow_tag->device_value);
+    jdevice = json_array();
 
     ds_tree_foreach(&tag->values, iter)
     {
-        adding = iter->value;
         if (iter->flags & OM_TLE_FLAG_DEVICE)
         {
-            rc = is_in_set(sizeof(openflow_tag->device_value[0]),
-                           openflow_tag->device_value,
-                           openflow_tag->device_value_len,
-                           adding);
-            if (rc) continue;
-
-            STRSCPY(openflow_tag->device_value[openflow_tag->device_value_len],
-                    adding);
-            openflow_tag->device_value_len++;
-        }
-        else if (iter->flags & OM_TLE_FLAG_CLOUD)
-        {
-            rc = is_in_set(sizeof(openflow_tag->cloud_value[0]),
-                           openflow_tag->cloud_value,
-                           openflow_tag->cloud_value_len,
-                           adding);
-            if (rc) continue;
-
-            STRSCPY(openflow_tag->cloud_value[openflow_tag->cloud_value_len],
-                    adding);
-            openflow_tag->cloud_value_len++;
+            json_array_append_new(jdevice, json_string(iter->value));
         }
     }
-
-    if (max_capacity < (attributes->nelems + openflow_tag->device_value_len)) goto out;
 
     for (i = 0; i < attributes->nelems; i++)
     {
         adding = attributes->array[i];
-        rc = is_in_set(sizeof(openflow_tag->device_value[0]),
-                       openflow_tag->device_value,
-                       openflow_tag->device_value_len,
-                       adding);
-        if (rc) continue;
+        if (fsm_dpi_client_is_in_set(jdevice, adding)) continue;
 
-        STRSCPY(openflow_tag->device_value[openflow_tag->device_value_len],
-                adding);
-        openflow_tag->device_value_len++;
+        json_array_append_new(jdevice, json_string(adding));
     }
 
-    STRSCPY(openflow_tag->name, tag_name);
-    openflow_tag->name_exists = true;
-    openflow_tag->name_present = true;
-    jrow = schema_Openflow_Tag_to_json(openflow_tag, err);
+    jrow = json_pack("{ s : s, s : o }",
+                     SCHEMA_COLUMN(Openflow_Tag, name), tag_name,
+                     SCHEMA_COLUMN(Openflow_Tag, device_value),
+                     ovsdb_tran_array_to_set(jdevice, true));
     if (jrow == NULL)
     {
-        LOGD("%s: failed to generate JSON for upsert: %s", __func__, err);
-
-        goto out;
+        LOGD("%s: failed to generate JSON for update", __func__);
+        return false;
     }
 
-    rc = ovsdb_sync_update(SCHEMA_TABLE(Openflow_Tag), SCHEMA_COLUMN(Openflow_Tag, name),
-                           openflow_tag->name, jrow);
-
-out:
-    FREE(openflow_tag);
-    return rc;
+    return ovsdb_sync_update(SCHEMA_TABLE(Openflow_Tag), SCHEMA_COLUMN(Openflow_Tag, name),
+                             tag_name, jrow) > 0;
 }
 
 
@@ -521,6 +480,7 @@ fsm_dpi_register_client(struct fsm_session *dpi_plugin_session,
     struct dpi_client *one_client;
     ds_tree_t *dpi_clients;
     bool register_client;
+    bool inserted;
     size_t len;
     int cmp;
 
@@ -535,6 +495,7 @@ fsm_dpi_register_client(struct fsm_session *dpi_plugin_session,
 
     new_client = NULL;
     register_client = false;
+    inserted = false;
 
     LOGT("%s: Registering %s for plugin %s", __func__, attr, dpi_client_session->name);
     one_client = ds_tree_find(dpi_clients, attr);
@@ -554,6 +515,7 @@ fsm_dpi_register_client(struct fsm_session *dpi_plugin_session,
 
         /* Now we can add the entry */
         ds_tree_insert(dpi_clients, new_client, new_client->attr);
+        inserted = true;
 
         /* We still need to add the session to this list */
         one_client = new_client;
@@ -603,7 +565,11 @@ exit_free_new_client_session:
     FREE(new_client_session);
 
 err_free_attr_node:
-    if (new_client) FREE(new_client->attr);
+    if (new_client)
+    {
+        if (inserted) ds_tree_remove(dpi_clients, new_client);
+        FREE(new_client->attr);
+    }
     FREE(new_client);
 }
 

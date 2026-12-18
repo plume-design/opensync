@@ -50,6 +50,7 @@ struct nl_80211_vif_priv {
     struct ds_tree_node node_name;
     struct ds_tree_node node_ifindex;
     struct nl_cmd *cmd_dump_station;
+    bool poll_stas_again_on_complete;
     struct ds_tree sub_privs;
 };
 

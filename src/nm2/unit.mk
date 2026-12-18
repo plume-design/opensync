@@ -64,6 +64,8 @@ UNIT_SRC    += src/nm2_4in6_map.c
 UNIT_SRC    += src/nm2_ipv6_relay.c
 UNIT_SRC    += src/nm2_probe_eth_clients.c
 UNIT_SRC    += src/nm2_fqdn.c
+UNIT_SRC    += src/nm2_mdns.c
+UNIT_SRC    += src/nm2_socks5_client.c
 
 UNIT_SRC    += src/nm2_nb_bridge.c
 UNIT_SRC    += src/nm2_nb_interface.c

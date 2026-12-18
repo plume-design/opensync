@@ -1,0 +1,12 @@
+config OSN_BACKEND_MDNS_SERVICE_NULL
+    bool "Null"
+    help
+        Use dummy implementation of mDNS service discovery
+
+config OSN_BACKEND_MDNS_SERVICE_AVAHI
+    bool "Avahi"
+    select OSN_LINUX_ENABLED
+    select OSN_LINUX_MDNS_SERVICE
+    help
+        Use the Linux avahi (avahi-daemon and avahi-browse) mDNS service
+        discovery backend provided by OpenSync

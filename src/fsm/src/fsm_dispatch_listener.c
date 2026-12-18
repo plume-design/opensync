@@ -482,12 +482,18 @@ fsm_dispatch_init_listener(struct fsm_session *session)
     servaddr.sin_family = AF_INET;
 
     sockfd = socket(AF_INET, SOCK_DGRAM, 0);
+    if (sockfd < 0)
+    {
+        LOGE("%s: socket creation failed: %s", __func__, strerror(errno));
+        return -1;
+    }
 
     errno = 0;
     rc = bind(sockfd, (struct sockaddr*)&servaddr, sizeof(servaddr));
     if (rc < 0)
     {
         LOGE("%s: bind failed: %s", __func__, strerror(errno));
+        close(sockfd);
         return -1;
     }
 

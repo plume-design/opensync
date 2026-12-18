@@ -99,6 +99,7 @@ bool cm2_uplink_event_is_wan_iface(const char *if_name_check)
 #define CM2_PM_GW_OFFLINE_STATUS_READY  "ready"
 #define CM2_PM_GW_OFFLINE_STATUS_ACTIVE "active"
 
+#define CM2_DEFAULT_L_PRI_BACKUP         25   /* BWM-owned backup L3 uplink priority */
 #define CM2_DEFAULT_L_PRI_STA_UPLINK     24   /* L3 STA VIF uplink priority */
 #define CM2_DEFAULT_L_PRI_PPPOE          23
 #define CM2_DEFAULT_L_PRI_VLAN           22
@@ -425,6 +426,8 @@ static int cm2_util_set_defined_priority(char *if_name, const char *if_type) {
         priority = CM2_DEFAULT_L_PRI_LTE;
     else if (!strcmp(if_type, PPPOE_TYPE_NAME))
         priority = CM2_DEFAULT_L_PRI_PPPOE;
+    else if (cm2_is_backup_type(if_type))
+        priority = CM2_DEFAULT_L_PRI_BACKUP;
 
     return priority;
 }
@@ -2441,7 +2444,8 @@ static bool
 cm2_uplink_skip_L2_handle(struct schema_Connection_Manager_Uplink *uplink)
 {
     if ((!cm2_is_wan_link_management() && cm2_is_eth_type(uplink->if_type)) ||
-         !strcmp(uplink->if_type, LTE_TYPE_NAME)) {
+         !strcmp(uplink->if_type, LTE_TYPE_NAME) ||
+         cm2_is_backup_type(uplink->if_type)) {
         LOGI("%s Uplink skipped", uplink->if_name);
         return true;
     }
@@ -2748,6 +2752,47 @@ cm2_Connection_Manager_Uplink_handle_update(
     }
 }
 
+/* Make inactive and blocked uplinks selectable again: the checks on whichever
+ * one gets used will verify it */
+static void cm2_util_reset_failed_uplinks(void)
+{
+    struct schema_Connection_Manager_Uplink *uplink_p;
+    struct schema_Connection_Manager_Uplink *uplink_i;
+    cm2_uplink_state_t s_ipv4;
+    cm2_uplink_state_t s_ipv6;
+    int count;
+    int i;
+
+    count = cm2_ovsdb_get_connection_uplinks(&uplink_p, CM2_CONNECTION_REQ_ALL_ACTIVE_UPLINKS);
+    if (!uplink_p)
+        return;
+
+    uplink_i = uplink_p;
+    for (i = 0; i < count; i++, uplink_i++) {
+        s_ipv4 = util_ip_to_state(uplink_i, false);
+        s_ipv6 = util_ip_to_state(uplink_i, true);
+
+        if (s_ipv4 == CM2_UPLINK_BLOCKED || s_ipv6 == CM2_UPLINK_BLOCKED)
+            cm2_ovsdb_CMU_set_unblock_ts(uplink_i->if_name, NULL);
+
+        if (s_ipv4 == CM2_UPLINK_INACTIVE || s_ipv4 == CM2_UPLINK_BLOCKED) {
+            LOGI("%s: Reset %s ipv4 to ready", uplink_i->if_name,
+                 cm2_get_uplink_str_from_state(s_ipv4));
+            cm2_ovsdb_CMU_set_ipv4(uplink_i->if_name, CM2_UPLINK_READY);
+            /* Blocking IPv4 raised the route metric */
+            if (s_ipv4 == CM2_UPLINK_BLOCKED)
+                cm2_ovsdb_update_route_metric(uplink_i->if_name, CM2_METRIC_UPLINK_DEFAULT);
+        }
+
+        if (s_ipv6 == CM2_UPLINK_INACTIVE || s_ipv6 == CM2_UPLINK_BLOCKED) {
+            LOGI("%s: Reset %s ipv6 to ready", uplink_i->if_name,
+                 cm2_get_uplink_str_from_state(s_ipv6));
+            cm2_ovsdb_CMU_set_ipv6(uplink_i->if_name, CM2_UPLINK_READY);
+        }
+    }
+    free(uplink_p);
+}
+
 void callback_Connection_Manager_Uplink(ovsdb_update_monitor_t *mon,
                                         struct schema_Connection_Manager_Uplink *old_row,
                                         struct schema_Connection_Manager_Uplink *uplink)
@@ -2764,6 +2809,12 @@ void callback_Connection_Manager_Uplink(ovsdb_update_monitor_t *mon,
 
         case OVSDB_UPDATE_DEL:
             if (cm2_util_get_link_is_used(uplink)) {
+                /* BWM withdraws a backup once it sees the primary has recovered,
+                 * but CM2 rechecks unused links rarely, so the primary may still
+                 * be inactive or blocked and recalc would reject it. Trust BWM. */
+                if (cm2_is_backup_type(uplink->if_type))
+                    cm2_util_reset_failed_uplinks();
+
                 cm2_util_set_not_used_link();
                 if (cm2_uplink_event_is_wan_iface(uplink->if_name))
                 {

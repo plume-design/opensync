@@ -47,6 +47,7 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 #define PPPOE_TYPE_NAME  "pppoe"
 #define GRE_TYPE_NAME    "gre"
 #define BRIDGE_TYPE_NAME "bridge"
+#define BACKUP_TYPE_NAME "backup"   /* BWM-owned backup uplink */
 
 #define CM2_WAN_BRIDGE_NAME ""
 
@@ -516,6 +517,7 @@ void cm2_dhcpc_stop_dryrun(char* ifname);
 bool cm2_is_eth_type(const char *if_type);
 bool cm2_is_wifi_type(const char *if_type);
 bool cm2_is_lte_type(const char *if_type);
+bool cm2_is_backup_type(const char *if_type);
 void cm2_delayed_eth_update(char *if_name, int timeout);
 bool cm2_is_iface_in_bridge(const char *bridge, const char *port);
 char* cm2_get_uplink_name(void);

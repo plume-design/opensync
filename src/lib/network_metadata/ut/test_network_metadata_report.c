@@ -42,6 +42,7 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 #include "test_network_metadata.h"
 #include "qm_conn.h"
 #include "ovsdb_utils.h"
+#include "unit_test_utils.h"
 
 struct test_network_data_report g_nd_test;
 
@@ -3559,6 +3560,96 @@ void test_net_md_purge_aggr_mixed_flows(void)
 }
 
 
+/**
+ * @brief a flow updated again and again from FSM reports keeps one copy
+ *        of its network id and uplink name
+ *
+ * FSM reports the same flow to FCM many times. Each update used to
+ * duplicate the network id and uplink name over the previous copies.
+ */
+void
+test_update_aggr_networkid_no_leak(void)
+{
+    struct net_md_aggregator_set *aggr_set;
+    struct net_md_stats_accumulator *acc;
+    struct flow_counters counters[1];
+    struct net_md_aggregator *aggr_out;
+    struct net_md_aggregator *aggr_in;
+    struct net_md_flow_key *key;
+    struct packed_buffer recv_pb;
+    struct packed_buffer *pb;
+    struct flow_key *fkey;
+    size_t before;
+    size_t after;
+    int i;
+
+    TEST_ASSERT_TRUE(g_nd_test.initialized);
+    counters[0].bytes_count = 10000;
+    counters[0].packets_count = 100;
+
+    /* Build a report of one flow carrying a network id and an uplink */
+    aggr_set = &g_nd_test.aggr_set;
+    aggr_set->report_type = NET_MD_REPORT_RELATIVE;
+    aggr_set->report_stats_type = NET_MD_LAN_FLOWS | NET_MD_IP_FLOWS;
+    aggr_in = net_md_allocate_aggregator(aggr_set);
+    TEST_ASSERT_NOT_NULL(aggr_in);
+    TEST_ASSERT_TRUE(net_md_activate_window(aggr_in));
+
+    key = g_nd_test.net_md_keys[5];
+    TEST_ASSERT_TRUE(net_md_add_sample(aggr_in, key, counters));
+    acc = net_md_lookup_acc(aggr_in, key);
+    TEST_ASSERT_NOT_NULL(acc);
+    fkey = acc->fkey;
+    TEST_ASSERT_NOT_NULL(fkey);
+    fkey->networkid = STRDUP("home");
+    fkey->uplinkname = STRDUP("br-home");
+
+    /* FSM always reports the direction, which makes FCM update the key */
+    acc->direction = NET_MD_ACC_OUTBOUND_DIR;
+    acc->originator = NET_MD_ACC_ORIGINATOR_SRC;
+
+    TEST_ASSERT_TRUE(net_md_close_active_window(aggr_in));
+    pb = serialize_flow_report(aggr_in->report);
+    TEST_ASSERT_NOT_NULL(pb);
+    recv_pb.len = pb->len;
+    recv_pb.buf = pb->buf;
+    test_emit_report(aggr_in);
+
+    /* Receive it, as FCM does */
+    aggr_out = net_md_allocate_aggregator(aggr_set);
+    TEST_ASSERT_NOT_NULL(aggr_out);
+    TEST_ASSERT_TRUE(net_md_activate_window(aggr_out));
+
+    net_md_update_aggr(aggr_out, &recv_pb);
+    acc = net_md_lookup_acc(aggr_out, key);
+    TEST_ASSERT_NOT_NULL(acc);
+    fkey = acc->fkey;
+    TEST_ASSERT_NOT_NULL(fkey);
+    TEST_ASSERT_EQUAL_STRING("home", fkey->networkid);
+    TEST_ASSERT_EQUAL_STRING("br-home", fkey->uplinkname);
+
+    /* The same flow reported again must not grow the heap */
+    net_md_update_aggr(aggr_out, &recv_pb);
+    before = ut_heap_in_use();
+    for (i = 0; i < 100; i++) net_md_update_aggr(aggr_out, &recv_pb);
+    after = ut_heap_in_use();
+
+    TEST_ASSERT_EQUAL_STRING("home", fkey->networkid);
+    TEST_ASSERT_EQUAL_STRING("br-home", fkey->uplinkname);
+    TEST_ASSERT_TRUE_MESSAGE(after <= before,
+                             "network id or uplink name leaked across updates");
+
+    free_packed_buffer(pb);
+    FREE(pb);
+    net_md_close_active_window(aggr_out);
+    test_emit_report(aggr_out);
+    net_md_free_aggregator(aggr_in);
+    FREE(aggr_in);
+    net_md_free_aggregator(aggr_out);
+    FREE(aggr_out);
+}
+
+
 void
 test_network_metadata_reports(void)
 {
@@ -3598,6 +3689,7 @@ test_network_metadata_reports(void)
     RUN_TEST(test_net_md_purge_aggr_fresh_flows);
     RUN_TEST(test_net_md_purge_aggr_old_flows);
     RUN_TEST(test_net_md_purge_aggr_mixed_flows);
+    RUN_TEST(test_update_aggr_networkid_no_leak);
 
     UnitySetTestFile(old_filename);
     FREE(filename);

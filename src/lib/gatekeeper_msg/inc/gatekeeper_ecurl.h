@@ -34,6 +34,13 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 #define MAX_PATH_LEN   256
 #define MAX_GK_URL_LEN 1024
 
+/* Global unicast address. UDP connect() only looks up the IPv6 default route. */
+#define GK_IPV6_ROUTE_PROBE_ADDR "2000::1"
+/* Connect budget. https CONNECT_ONLY includes DNS, TCP, and the TLS handshake. */
+#define GK_IPV6_PROBE_TIMEOUT_MS 1000
+/* The periodic task runs every 2 minutes. This check does not need to. */
+#define GK_IPV6_RECHECK_INTERVAL (15 * 60)
+
 enum gk_response_code
 {
     GK_LOOKUP_SUCCESS = 0,
@@ -53,6 +60,8 @@ struct gk_curl_easy_info
     CURLcode response;
     bool ecurl_connection_active;
     time_t ecurl_connection_time;
+    bool ipv4_only;         /* set by the periodic check; user lookups only read this */
+    time_t ipv6_recheck_ts; /* last time the IPv6 route check actually ran */
 };
 
 struct gk_curl_data
@@ -81,5 +90,7 @@ struct gk_server_info
 int gk_handle_curl_request(struct gk_connection_info *conn_info, struct gk_curl_data *chunk, long *response_code);
 
 bool gk_curl_easy_init(struct gk_curl_easy_info *curl_info);
+
+void gk_curl_recheck_ipv6(struct gk_curl_easy_info *curl_info, struct gk_server_info *server);
 
 #endif /* GK_ECURL_H_INCLUDED */

@@ -253,6 +253,10 @@ cm2_util_set_ip_opts(const char *uname, const char *utype,
     if (cm2_is_lte_type(utype)) {
         *opts &= ~ROUTER_CHECK;
     }
+
+    if (cm2_is_backup_type(utype)) {
+        *opts &= ~(ROUTER_CHECK | INTERNET_CHECK);
+    }
 }
 
 static void cm2_updating_ip(struct schema_Connection_Manager_Uplink *con,
@@ -295,7 +299,10 @@ static void cm2_updating_ip(struct schema_Connection_Manager_Uplink *con,
     rc = opts & ROUTER_CHECK;
     ic = opts & INTERNET_CHECK;
 
-    if (!rc && !ic)
+    /* Backup uplinks are never probed, so their failure counters stay 0 and they
+     * evaluate as reachable below: a family with an address goes from ready to
+     * active, one without stays none */
+    if (!rc && !ic && (!cm2_is_backup_type(con->if_type) || s == CM2_UPLINK_NONE))
         return;
 
     con_ok = ((((ic && is) || (con->unreachable_internet_counter <= 0 && !ic)) &&

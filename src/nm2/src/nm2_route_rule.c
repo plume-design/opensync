@@ -314,6 +314,35 @@ static bool nm2_route_rule_config_set(
         rule_cfg->rc_action.ra_suppress_prefixlength_set = false;
     }
 
+    /* Not set: lookup (unicast) rule */
+    rule_cfg->rc_type = OSN_ROUTERULE_TYPE_UNICAST;
+    if (conf->action_type_exists)
+    {
+        if (conf->action_lookup_table_exists || conf->action_suppress_preflen_exists)
+        {
+            LOG(ERR, "nm2_route_rule: action_type is mutually exclusive with action_lookup_table/suppress_preflen");
+            return false;
+        }
+
+        if (strcmp(conf->action_type, "blackhole") == 0)
+        {
+            rule_cfg->rc_type = OSN_ROUTERULE_TYPE_BLACKHOLE;
+        }
+        else if (strcmp(conf->action_type, "unreachable") == 0)
+        {
+            rule_cfg->rc_type = OSN_ROUTERULE_TYPE_UNREACHABLE;
+        }
+        else if (strcmp(conf->action_type, "prohibit") == 0)
+        {
+            rule_cfg->rc_type = OSN_ROUTERULE_TYPE_PROHIBIT;
+        }
+        else
+        {
+            LOG(ERR, "nm2_route_rule: Invalid action_type: %s", conf->action_type);
+            return false;
+        }
+    }
+
     return true;
 }
 

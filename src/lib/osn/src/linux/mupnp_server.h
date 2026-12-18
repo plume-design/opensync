@@ -73,6 +73,9 @@ bool mupnp_server_attach_external6(mupnp_server_t *self, const char *ifname);
 bool mupnp_server_attach_internal(mupnp_server_t *self, const char *ifname);
 bool mupnp_server_detach(mupnp_server_t *self, const char *ifname);
 
+bool mupnp_server_ext_ip_set(const char *ifname, const char *ext_ip);
+bool mupnp_server_is_external(const mupnp_server_t *self, const char *ifname);
+
 bool mupnp_server_start(mupnp_server_t *self);
 bool mupnp_server_stop(mupnp_server_t *self);
 bool mupnp_server_started(const mupnp_server_t *self);

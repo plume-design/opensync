@@ -107,6 +107,8 @@ struct osw_confsync {
     struct ds_tree phys;
     struct ds_tree *last_phy_tree;
     ev_timer last_phy_tree_timeout;
+    struct osw_timer postpone_timeout;
+    uint64_t postpone_started_at_nsec;
 };
 
 struct osw_confsync_defer {
@@ -2642,6 +2644,14 @@ osw_confsync_notify_changed(struct osw_confsync *cs)
 }
 
 static void
+osw_confsync_arm_work(struct osw_confsync *cs)
+{
+    if (osw_timer_is_armed(&cs->postpone_timeout) == true) return;
+    ev_timer_again(EV_DEFAULT_ &cs->deadline);
+    ev_idle_start(EV_DEFAULT_ &cs->work);
+}
+
+static void
 osw_confsync_set_state(struct osw_confsync *cs, enum osw_confsync_state s)
 {
     LOGT("%s: state %d -> %d", __func__, cs->state, s);
@@ -2665,8 +2675,7 @@ osw_confsync_set_state(struct osw_confsync *cs, enum osw_confsync_state s)
         case OSW_CONFSYNC_REQUESTING:
             osw_confsync_defer_flush_expired(cs);
             ev_timer_stop(EV_DEFAULT_ &cs->retry);
-            ev_timer_again(EV_DEFAULT_ &cs->deadline);
-            ev_idle_start(EV_DEFAULT_ &cs->work);
+            osw_confsync_arm_work(cs);
             break;
         case OSW_CONFSYNC_WAITING:
             if (cs->settled == true) LOGN(LOG_PREFIX("unsettled"));
@@ -2676,8 +2685,7 @@ osw_confsync_set_state(struct osw_confsync *cs, enum osw_confsync_state s)
             ev_timer_again(EV_DEFAULT_ &cs->retry);
             break;
         case OSW_CONFSYNC_VERIFYING:
-            ev_idle_start(EV_DEFAULT_ &cs->work);
-            ev_timer_again(EV_DEFAULT_ &cs->deadline);
+            osw_confsync_arm_work(cs);
             break;
     }
     osw_confsync_notify_changed(cs);
@@ -2854,6 +2862,26 @@ osw_confsync_radar_timeout_cb(struct osw_timer *t)
     LOGN(LOG_PREFIX("%s: radar: timed out", phy_name));
     osw_confsync_state_changed(phy->cs);
     osw_confsync_phy_gc(phy);
+}
+
+static void
+osw_confsync_postpone_timeout_cb(struct osw_timer *t)
+{
+    struct osw_confsync *cs = container_of(t, typeof(*cs), postpone_timeout);
+    const double elapsed = OSW_TIME_TO_DBL(osw_time_mono_clk() - cs->postpone_started_at_nsec);
+
+    /* Re-arm what set_state() skipped while the hold was active. */
+    switch (cs->state) {
+        case OSW_CONFSYNC_IDLE:
+        case OSW_CONFSYNC_WAITING:
+            LOGN(LOG_PREFIX("postpone: elapsed %.0lfs remaining 0s: ended, no work was postponed", elapsed));
+            break;
+        case OSW_CONFSYNC_REQUESTING:
+        case OSW_CONFSYNC_VERIFYING:
+            LOGN(LOG_PREFIX("postpone: elapsed %.0lfs remaining 0s: ended, scheduling postponed work", elapsed));
+            osw_confsync_arm_work(cs);
+            break;
+    }
 }
 
 static uint64_t
@@ -3072,6 +3100,7 @@ osw_confsync_init(struct osw_confsync *cs)
     ev_timer_init(&cs->retry, osw_confsync_retry_cb, retry, retry);
     ev_timer_init(&cs->deadline, osw_confsync_deadline_cb, deadline, deadline);
     ev_timer_init(&cs->last_phy_tree_timeout, osw_confsync_phy_tree_timeout_cb, last_phy_tree_timeout, last_phy_tree_timeout);
+    osw_timer_init(&cs->postpone_timeout, osw_confsync_postpone_timeout_cb);
 }
 
 static void
@@ -3086,6 +3115,7 @@ osw_confsync_attach(struct osw_confsync *cs)
 static void
 osw_confsync_fini(struct osw_confsync *cs)
 {
+    osw_timer_disarm(&cs->postpone_timeout);
     osw_confsync_set_state(cs, OSW_CONFSYNC_IDLE);
 }
 
@@ -3148,6 +3178,31 @@ osw_confsync_unregister_changed(struct osw_confsync_changed *c)
     ds_dlist_remove(&c->cs->changed_fns, c);
     FREE(c->name); c->name = NULL;
     FREE(c);
+}
+
+bool
+osw_confsync_postpone(struct osw_confsync *cs, uint64_t duration_nsec)
+{
+    const uint64_t now = osw_time_mono_clk();
+    const double duration = OSW_TIME_TO_DBL(duration_nsec);
+
+    if (osw_timer_is_armed(&cs->postpone_timeout) == true) {
+        const double elapsed = OSW_TIME_TO_DBL(now - cs->postpone_started_at_nsec);
+        const double remaining = OSW_TIME_TO_DBL(osw_timer_get_remaining_nsec(&cs->postpone_timeout, now));
+        LOGI(LOG_PREFIX("postpone: elapsed %.0lfs remaining %.0lfs: extending by %.0lfs",
+             elapsed, remaining, duration));
+    }
+    else if (cs->state == OSW_CONFSYNC_IDLE) {
+        LOGN(LOG_PREFIX("postpone: started for %.0lfs", duration));
+        cs->postpone_started_at_nsec = now;
+    }
+    else {
+        LOGD(LOG_PREFIX("postpone: rejected, state is %s", osw_confsync_state_to_str(cs->state)));
+        return false;
+    }
+
+    osw_timer_arm_at_nsec(&cs->postpone_timeout, now + duration_nsec);
+    return true;
 }
 
 static void
@@ -3393,6 +3448,46 @@ OSW_UT(osw_confsync_neigh_filter)
     FREE(mod.list);
     FREE(del.list);
     FREE(nop.list);
+}
+
+OSW_UT(osw_confsync_postpone)
+{
+    struct osw_confsync cs;
+    MEMZERO(cs);
+    osw_ut_time_init();
+    osw_confsync_init(&cs);
+
+    osw_confsync_set_state(&cs, OSW_CONFSYNC_REQUESTING);
+    assert(osw_confsync_postpone(&cs, OSW_TIME_SEC(10)) == false);
+    assert(osw_timer_is_armed(&cs.postpone_timeout) == false);
+    assert(ev_is_active(&cs.work));
+    assert(ev_is_active(&cs.deadline));
+
+    osw_confsync_set_state(&cs, OSW_CONFSYNC_IDLE);
+    assert(osw_confsync_postpone(&cs, OSW_TIME_SEC(10)) == true);
+    assert(osw_timer_is_armed(&cs.postpone_timeout) == true);
+
+    osw_confsync_set_state(&cs, OSW_CONFSYNC_REQUESTING);
+    assert(!ev_is_active(&cs.work));
+    assert(!ev_is_active(&cs.deadline));
+
+    osw_confsync_set_state(&cs, OSW_CONFSYNC_VERIFYING);
+    assert(!ev_is_active(&cs.work));
+    assert(!ev_is_active(&cs.deadline));
+
+    osw_ut_time_advance(OSW_TIME_SEC(9));
+    assert(osw_confsync_postpone(&cs, OSW_TIME_SEC(10)) == true);
+    osw_ut_time_advance(OSW_TIME_SEC(9));
+    assert(osw_timer_is_armed(&cs.postpone_timeout) == true);
+    assert(!ev_is_active(&cs.work));
+    assert(!ev_is_active(&cs.deadline));
+
+    osw_ut_time_advance(OSW_TIME_SEC(1));
+    assert(osw_timer_is_armed(&cs.postpone_timeout) == false);
+    assert(ev_is_active(&cs.work));
+    assert(ev_is_active(&cs.deadline));
+
+    osw_confsync_fini(&cs);
 }
 
 OSW_MODULE(osw_confsync)

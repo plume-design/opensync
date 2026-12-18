@@ -38,6 +38,8 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 #include "fcm_mgr.h"
 #include "fcm_filter.h"
 #include "unit_test_utils.h"
+#include <stdio.h>
+#include <string.h>
 
 #define FCM_MAX_MEM   CONFIG_FCM_MEM_MAX * 1024
 
@@ -346,6 +348,64 @@ void test_fcm_set_gk_url_success(void)
     TEST_ASSERT_EQUAL_STRING(expected_url, mgr->gk_conf.gk_url);
 }
 
+void callback_AWLAN_Node(ovsdb_update_monitor_t *mon,
+                         struct schema_AWLAN_Node *old_rec,
+                         struct schema_AWLAN_Node *awlan);
+
+/**
+ * @brief AWLAN_Node updates refresh the mqtt headers in place
+ *
+ * Collectors keep the header pointers, and each update used to allocate
+ * new headers without freeing the previous ones.
+ */
+void
+test_awlan_headers_update_in_place(void)
+{
+    static struct schema_AWLAN_Node awlan;
+    ovsdb_update_monitor_t mon;
+    char *location_id;
+    char *node_id;
+    size_t before;
+    size_t after;
+    int i;
+
+    memset(&awlan, 0, sizeof(awlan));
+    memset(&mon, 0, sizeof(mon));
+    snprintf(awlan.mqtt_headers_keys[0], sizeof(awlan.mqtt_headers_keys[0]), "nodeId");
+    snprintf(awlan.mqtt_headers[0], sizeof(awlan.mqtt_headers[0]), "node-1");
+    snprintf(awlan.mqtt_headers_keys[1], sizeof(awlan.mqtt_headers_keys[1]), "locationId");
+    snprintf(awlan.mqtt_headers[1], sizeof(awlan.mqtt_headers[1]), "location-1");
+    awlan.mqtt_headers_len = 2;
+
+    mon.mon_type = OVSDB_UPDATE_NEW;
+    callback_AWLAN_Node(&mon, NULL, &awlan);
+    node_id = fcm_get_mqtt_hdr_node_id();
+    location_id = fcm_get_mqtt_hdr_loc_id();
+    TEST_ASSERT_EQUAL_STRING("node-1", node_id);
+    TEST_ASSERT_EQUAL_STRING("location-1", location_id);
+
+    /* An update changes the value behind the pointers the collectors hold */
+    mon.mon_type = OVSDB_UPDATE_MODIFY;
+    snprintf(awlan.mqtt_headers[0], sizeof(awlan.mqtt_headers[0]), "node-2");
+    callback_AWLAN_Node(&mon, &awlan, &awlan);
+    TEST_ASSERT_EQUAL_PTR(node_id, fcm_get_mqtt_hdr_node_id());
+    TEST_ASSERT_EQUAL_PTR(location_id, fcm_get_mqtt_hdr_loc_id());
+    TEST_ASSERT_EQUAL_STRING("node-2", node_id);
+    TEST_ASSERT_EQUAL_STRING("location-1", location_id);
+
+    /* Repeated updates must not grow the heap */
+    before = ut_heap_in_use();
+    for (i = 0; i < 100; i++) callback_AWLAN_Node(&mon, &awlan, &awlan);
+    after = ut_heap_in_use();
+    TEST_ASSERT_TRUE_MESSAGE(after <= before, "mqtt headers leaked across AWLAN_Node updates");
+
+    /* Release the headers, the manager is initialized again for the next tests */
+    FREE(fcm_get_mgr()->mqtt_headers[FCM_HEADER_NODE_ID]);
+    fcm_get_mgr()->mqtt_headers[FCM_HEADER_NODE_ID] = NULL;
+    FREE(fcm_get_mgr()->mqtt_headers[FCM_HEADER_LOCATION_ID]);
+    fcm_get_mgr()->mqtt_headers[FCM_HEADER_LOCATION_ID] = NULL;
+}
+
 int main(int argc, char *argv[])
 {
     (void)argc;
@@ -354,6 +414,8 @@ int main(int argc, char *argv[])
     ut_init(test_name, NULL, NULL);
 
     ut_setUp_tearDown(test_name, NULL, NULL);
+
+    RUN_TEST(test_awlan_headers_update_in_place);
 
 #ifndef CONFIG_FCM_NO_DSO
     fcm_test_init();

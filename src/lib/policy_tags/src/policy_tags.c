@@ -66,36 +66,102 @@ static struct tag_mgr *my_mgr = &my_mgr_s;
  * Local Functions
  *****************************************************************************/
 
-// Fill in a tag list from schema
+// Add a single value to a tag list, merging flags of duplicates
 static bool
-om_tag_add_list_from_schema(ds_tree_t *list, struct schema_Openflow_Tag *stag)
+om_tag_list_add_value(ds_tree_t *list, const char *value, uint8_t flags)
 {
     om_tag_list_entry_t *tle;
-    int                 i;
 
-    // Device Value Array
-    for(i = 0;i < stag->device_value_len;i++) {
-        if (!om_tag_list_entry_add(list, stag->device_value[i], OM_TLE_FLAG_DEVICE)) {
-            goto err;
-        }
+    if ((tle = om_tag_list_entry_find_by_value(list, (char *)value))) {
+        tle->flags |= flags;
+        return true;
     }
 
-    // Cloud Value Array
-    for(i = 0;i < stag->cloud_value_len;i++) {
-        if ((tle = om_tag_list_entry_find_by_value(list, stag->cloud_value[i]))) {
-            tle->flags |= OM_TLE_FLAG_CLOUD;
+    return om_tag_list_entry_add(list, (char *)value, flags);
+}
+
+// Fill in a tag list from an OVSDB string set column
+static bool
+om_tag_list_add_json_set(ds_tree_t *list, json_t *jcol, uint8_t flags)
+{
+    const char          *value;
+    const char          *kind;
+    json_t              *jvals;
+    json_t              *jval;
+    size_t              i;
+
+    if (jcol == NULL) {
+        return true;
+    }
+
+    // OVSDB encodes single element sets as the bare atom
+    if (json_is_string(jcol)) {
+        return om_tag_list_add_value(list, json_string_value(jcol), flags);
+    }
+
+    kind = json_string_value(json_array_get(jcol, 0));
+    jvals = json_array_get(jcol, 1);
+    if (kind == NULL || strcmp(kind, "set") != 0 || !json_is_array(jvals)) {
+        return false;
+    }
+
+    json_array_foreach(jvals, i, jval) {
+        value = json_string_value(jval);
+        if (value == NULL) {
+            return false;
         }
-        else {
-            if (!om_tag_list_entry_add(list, stag->cloud_value[i], OM_TLE_FLAG_CLOUD)) {
-                goto err;
-            }
+
+        if (!om_tag_list_add_value(list, value, flags)) {
+            return false;
         }
     }
 
     return true;
+}
 
-err:
-    return false;
+// Fill in a tag list from an Openflow_Tag JSON row
+static bool
+om_tag_add_list_from_json(ds_tree_t *list, json_t *row)
+{
+    json_t              *jdevice;
+    json_t              *jcloud;
+
+    jdevice = json_object_get(row, SCHEMA_COLUMN(Openflow_Tag, device_value));
+    if (!om_tag_list_add_json_set(list, jdevice, OM_TLE_FLAG_DEVICE)) {
+        return false;
+    }
+
+    jcloud = json_object_get(row, SCHEMA_COLUMN(Openflow_Tag, cloud_value));
+    if (!om_tag_list_add_json_set(list, jcloud, OM_TLE_FLAG_CLOUD)) {
+        return false;
+    }
+
+    return true;
+}
+
+static const char *
+om_tag_name_from_json(json_t *row)
+{
+    return json_string_value(json_object_get(row, SCHEMA_COLUMN(Openflow_Tag, name)));
+}
+
+// Convert a schema row to JSON and hand it over to one of the JSON handlers
+static bool
+om_tag_from_schema(bool (*handler)(json_t *row), struct schema_Openflow_Tag *stag)
+{
+    pjs_errmsg_t        perr;
+    json_t              *row;
+    bool                ret;
+
+    if (!(row = schema_Openflow_Tag_to_json(stag, perr))) {
+        LOGE("[%s] Failed to convert Openflow_Tag row to JSON: %s", stag->name, perr);
+        return false;
+    }
+
+    ret = handler(row);
+    json_decref(row);
+
+    return ret;
 }
 
 // Fill in a local tag list from schema
@@ -118,32 +184,6 @@ err:
 }
 
 
-
-// Allocate a new tag, using data from schema row
-static om_tag_t *
-om_tag_alloc_from_schema(struct schema_Openflow_Tag *stag)
-{
-    om_tag_t            *tag;
-
-    if (!(tag = om_tag_alloc(stag->name, false))) {
-        goto alloc_err;
-    }
-
-    // Cloud and Device Value Arrays
-    if (!om_tag_add_list_from_schema(&tag->values, stag)) {
-        LOGEM("Failed to add list for tag '%s'", stag->name);
-        goto alloc_err;
-    }
-
-    return tag;
-
-alloc_err:
-    if (tag) {
-        om_tag_free(tag);
-    }
-
-    return NULL;
-}
 
 // Allocate a new tag, using data from schema row
 static om_tag_t *
@@ -349,14 +389,27 @@ om_tag_update(om_tag_t *tag, ds_tree_t *new_values)
     return ret;
 }
 
-// Add a new tag from schema row
+// Add a new tag from an Openflow_Tag JSON row
 bool
-om_tag_add_from_schema(struct schema_Openflow_Tag *stag)
+om_tag_add_from_json(json_t *row)
 {
+    const char          *name;
     om_tag_t            *tag;
 
-    if (!(tag = om_tag_alloc_from_schema(stag))) {
+    if (!(name = om_tag_name_from_json(row))) {
+        LOGE("Openflow_Tag row without a name");
+        return false;
+    }
+
+    if (!(tag = om_tag_alloc(name, false))) {
         // Allocation failure -- reported already
+        return false;
+    }
+
+    // Cloud and Device Value Sets
+    if (!om_tag_add_list_from_json(&tag->values, row)) {
+        LOGE("[%s] Failed to add values for tag", name);
+        om_tag_free(tag);
         return false;
     }
 
@@ -368,13 +421,19 @@ om_tag_add_from_schema(struct schema_Openflow_Tag *stag)
     return true;
 }
 
-// Remove a tag from schema flow
+// Remove a tag from an Openflow_Tag JSON row
 bool
-om_tag_remove_from_schema(struct schema_Openflow_Tag *stag)
+om_tag_remove_from_json(json_t *row)
 {
+    const char          *name;
     om_tag_t            *tag;
 
-    if (!(tag = om_tag_find_by_name(stag->name, false))) {
+    if (!(name = om_tag_name_from_json(row))) {
+        LOGE("Openflow_Tag row without a name");
+        return false;
+    }
+
+    if (!(tag = om_tag_find_by_name(name, false))) {
         // Not found
         return false;
     }
@@ -382,23 +441,30 @@ om_tag_remove_from_schema(struct schema_Openflow_Tag *stag)
     return om_tag_remove(tag);
 }
 
-// Update a tag from schema flow
+// Update a tag from an Openflow_Tag JSON row
 bool
-om_tag_update_from_schema(struct schema_Openflow_Tag *stag)
+om_tag_update_from_json(json_t *row)
 {
     ds_tree_t           new_values;
+    const char          *name;
     om_tag_t            *tag;
     bool                ret;
 
-    if (!(tag = om_tag_find_by_name(stag->name, false))) {
+    if (!(name = om_tag_name_from_json(row))) {
+        LOGE("Openflow_Tag row without a name");
+        return false;
+    }
+
+    if (!(tag = om_tag_find_by_name(name, false))) {
         // Not found
         return false;
     }
 
     // Build new list
     om_tag_list_init(&new_values);
-    if (!om_tag_add_list_from_schema(&new_values, stag)) {
-        LOGE("[%s] Failed to allocate memory to handle update!", tag->name);
+    if (!om_tag_add_list_from_json(&new_values, row)) {
+        LOGE("[%s] Failed to build new values to handle update!", tag->name);
+        om_tag_list_free(&new_values);
         return false;
     }
 
@@ -406,6 +472,27 @@ om_tag_update_from_schema(struct schema_Openflow_Tag *stag)
     om_tag_list_free(&new_values);
 
     return ret;
+}
+
+// Add a new tag from schema row
+bool
+om_tag_add_from_schema(struct schema_Openflow_Tag *stag)
+{
+    return om_tag_from_schema(om_tag_add_from_json, stag);
+}
+
+// Remove a tag from schema flow
+bool
+om_tag_remove_from_schema(struct schema_Openflow_Tag *stag)
+{
+    return om_tag_from_schema(om_tag_remove_from_json, stag);
+}
+
+// Update a tag from schema flow
+bool
+om_tag_update_from_schema(struct schema_Openflow_Tag *stag)
+{
+    return om_tag_from_schema(om_tag_update_from_json, stag);
 }
 
 // Add a new local tag from schema row
@@ -477,23 +564,21 @@ om_tag_init(struct tag_mgr *mgr) {
  ***********************/
 
 static
-void om_callback_Openflow_Tag(ovsdb_update_monitor_t *mon,
-                      struct schema_Openflow_Tag *old_rec,
-                      struct schema_Openflow_Tag *tag)
+void om_callback_Openflow_Tag(ovsdb_update_monitor_t *mon)
 {
     switch (mon->mon_type) {
         case OVSDB_UPDATE_NEW:
-            if (!om_tag_add_from_schema(tag)) {
+            if (!om_tag_add_from_json(mon->mon_json_new)) {
                 LOGE("%s: failed to add new tag", __func__);
             };
             break;
         case OVSDB_UPDATE_DEL:
-            if (!om_tag_remove_from_schema(old_rec)) {
+            if (!om_tag_remove_from_json(mon->mon_json_old)) {
                 LOGE("%s: failed to remove tag", __func__);
             };
             break;
         case OVSDB_UPDATE_MODIFY:
-            if (!om_tag_update_from_schema(tag)) {
+            if (!om_tag_update_from_json(mon->mon_json_new)) {
                 LOGE("%s: failed to update tag", __func__);
             }
             break;
@@ -568,7 +653,12 @@ void om_callback_Openflow_Tag_Group(ovsdb_update_monitor_t *mon,
 
 void om_standard_callback_openflow_tag(ovsdb_table_t *openflow_table)
 {
-    ovsdb_table_monitor(openflow_table, table_cb_cast_Openflow_Tag(om_callback_Openflow_Tag), false);
+    if (!ovsdb_update_monitor(&openflow_table->monitor,
+                              om_callback_Openflow_Tag,
+                              SCHEMA_TABLE(Openflow_Tag),
+                              OMT_ALL)) {
+        LOGE("Failed to monitor OVSDB table '%s'", SCHEMA_TABLE(Openflow_Tag));
+    }
 }
 
 void om_standard_callback_openflow_local_tag(ovsdb_table_t *openflow_table)

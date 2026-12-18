@@ -143,7 +143,11 @@ fsm_dpi_send_report(struct fsm_session *session)
     pb = serialize_flow_report(aggr->report);
     if (pb == NULL) return -1;
 
-    if (pb->buf == NULL) return 0; /* Nothing to send */
+    if (pb->buf == NULL)
+    {
+        FREE(pb);
+        return 0; /* Nothing to send */
+    }
 
     /* If a topic is provided, also send the report to that topic */
     mqtt_topic = session->ops.get_config(session, "mqtt_v");
@@ -2300,7 +2304,11 @@ fsm_dpi_handler(struct fsm_session *session,
     net_parser->acc = acc;
 
     process = fsm_dpi_filter_packet(net_parser);
-    if (!process) return;
+    if (!process)
+    {
+        FREE(acc->packet);
+        return;
+    }
 
     net_header_logt(net_parser);
     fsm_dispatch_pkt(session, net_parser);

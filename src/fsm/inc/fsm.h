@@ -491,6 +491,7 @@ struct fsm_mgr
     bool (*update_session_tap)(struct fsm_session *); /* session tap update */
     ds_tree_t objects_to_monitor;
     uint32_t osbus_flags;
+    int fcm_ipc_users; /* # of FCM collectors using the FSM to FCM IPC */
     int mem_monitor_fd;
 };
 

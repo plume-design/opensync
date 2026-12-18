@@ -262,6 +262,14 @@ bool nm2_4in6_map_init(void);
 bool nm2_fqdn_resolve_init(void);
 bool nm2_fqdn_resolve_stop(void);
 
+/* mDNS service discovery: MDNS_Service and Discovered_Service */
+bool nm2_mdns_init(void);
+void nm2_mdns_fini(void);
+
+/* SOCKS5 clients: SOCKS5_Config and SOCKS5_State */
+bool nm2_socks5_client_init(void);
+void nm2_socks5_client_fini(void);
+
 /*
  * ===========================================================================
  *  Misc
